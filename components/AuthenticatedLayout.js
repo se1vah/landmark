@@ -1,0 +1,65 @@
+import { redirect } from 'next/navigation';
+import { getCurrentCompany } from '@/lib/auth';
+import { query } from '@/lib/db';
+import Header from '@/components/Header';
+import Sidebar from '@/components/Sidebar';
+
+export default async function AuthenticatedLayout({ children }) {
+  const sessionUser = await getCurrentCompany();
+
+  if (!sessionUser || !sessionUser.id) {
+    redirect('/api/logout?reason=no_session');
+  }
+
+  // Verify account exists and has Active status
+  let rows = [];
+  try {
+    if (sessionUser.type === 'staff') {
+      rows = await query(
+        `SELECT u.id, u.name, u.status, c.company_name, c.status AS company_status, c.company_logo 
+         FROM \`user\` u 
+         INNER JOIN \`company\` c ON u.company_id = c.id 
+         WHERE u.id = ? LIMIT 1`,
+        [sessionUser.id]
+      );
+      if (!rows || rows.length === 0 || rows[0].status !== 'Active' || rows[0].company_status !== 'Active') {
+        redirect('/api/logout?reason=invalid_session');
+      }
+    } else {
+      rows = await query(
+        'SELECT id, company_name, status, company_logo FROM company WHERE id = ? LIMIT 1',
+        [sessionUser.id]
+      );
+      if (!rows || rows.length === 0 || rows[0].status !== 'Active') {
+        redirect('/api/logout?reason=invalid_session');
+      }
+    }
+  } catch (err) {
+    console.error('Database connection or query error in layout:', err);
+    redirect('/api/logout?reason=db_error');
+  }
+
+  const userType = sessionUser.type === 'staff' ? 'staff' : 'company';
+  const companyName = rows[0]?.company_name || sessionUser.company_name || '';
+  const companyLogo = rows[0]?.company_logo || '';
+  const userName = userType === 'staff'
+    ? (rows[0]?.name || sessionUser.name || 'Staff')
+    : companyName;
+
+  return (
+    <div className="authenticated-layout">
+      <Header
+        companyName={companyName}
+        companyLogo={companyLogo}
+        userName={userName}
+        userType={userType}
+      />
+      <div className="authenticated-content-wrapper">
+        <Sidebar userType={userType} />
+        <main className="authenticated-main-content">
+          {children}
+        </main>
+      </div>
+    </div>
+  );
+}
