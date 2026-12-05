@@ -220,7 +220,7 @@ function LoginForm() {
             </svg>
           </div>
           <div className="brand-badge">Enterprise Portal</div>
-          <h1 className="brand-title">Centering Materials Management</h1>
+          <h1 className="brand-title">LAND MARK ASSOCIATES - MATERIAL MANAGEMENT</h1>
           <p className="brand-subtitle">Portal Authentication System</p>
         </div>
 
@@ -423,7 +423,7 @@ function LoginForm() {
       </div>
 
       <footer className="app-footer">
-        © 2026 Centering Materials Management · Secure System
+        © 2026 LAND MARK ASSOCIATES - MATERIAL MANAGEMENT · Secure System
       </footer>
     </div>
   );
