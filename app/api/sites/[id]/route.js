@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
 import { validateGstinStateCode } from '@/lib/gstinStateCodes';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/sites/[id]
@@ -74,6 +76,9 @@ export async function PUT(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
     const siteId = Number(id);
@@ -120,10 +125,6 @@ export async function PUT(request, { params }) {
     const pincode = body.pincode !== undefined
       ? (body.pincode ? String(body.pincode).trim() : null)
       : currentSite.pincode;
-
-    const billType = body.bill_type !== undefined
-      ? (body.bill_type === 'Per Month Only' ? 'Per Month Only' : 'Per Piece Only')
-      : currentSite.bill_type;
 
     let openingBalance = currentSite.opening_balance;
     if (body.opening_balance !== undefined && body.opening_balance !== null && body.opening_balance !== '') {
@@ -262,45 +263,48 @@ export async function PUT(request, { params }) {
       }
     }
 
-    const modifierName = sessionUser.name || sessionUser.company_name || 'System';
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `UPDATE \`site\`
+         SET site_address1 = ?,
+             site_address_line2 = ?,
+             place = ?,
+             state = ?,
+             pincode = ?,
+             opening_balance = ?,
+             SGST_CGST = ?,
+             IGST = ?,
+             gst_rate = ?,
+             ship_to_gstin = ?,
+             notes = ?,
+             sez = ?
+         WHERE id = ? AND company_id = ?`,
+        [
+          siteAddress1,
+          siteAddress2,
+          place,
+          state,
+          pincode,
+          openingBalance,
+          sgstCgst,
+          igst,
+          gstRate,
+          shipToGstin,
+          notes,
+          sez,
+          siteId,
+          companyId,
+        ]
+      );
 
-    await query(
-      `UPDATE \`site\`
-       SET site_address1 = ?,
-           site_address_line2 = ?,
-           place = ?,
-           state = ?,
-           pincode = ?,
-           bill_type = ?,
-           opening_balance = ?,
-           SGST_CGST = ?,
-           IGST = ?,
-           gst_rate = ?,
-           ship_to_gstin = ?,
-           notes = ?,
-           sez = ?,
-           modified_by = ?,
-           modified_at = NOW()
-       WHERE id = ? AND company_id = ?`,
-      [
-        siteAddress1,
-        siteAddress2,
-        place,
-        state,
-        pincode,
-        billType,
-        openingBalance,
-        sgstCgst,
-        igst,
-        gstRate,
-        shipToGstin,
-        notes,
-        sez,
-        modifierName,
-        siteId,
-        companyId,
-      ]
-    );
+      await logAuditTrail({
+        tableName: 'site',
+        rowId: siteId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     const [updatedSite] = await query(
       `SELECT s.*, p.party_name
@@ -341,6 +345,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
     const siteId = Number(id);
@@ -369,7 +376,16 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    await query(`DELETE FROM \`site\` WHERE id = ? AND company_id = ?`, [siteId, companyId]);
+    await withTransaction(async (conn) => {
+      await conn.execute(`DELETE FROM \`site\` WHERE id = ? AND company_id = ?`, [siteId, companyId]);
+      await logAuditTrail({
+        tableName: 'site',
+        rowId: siteId,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     return NextResponse.json({
       success: true,

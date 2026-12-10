@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { toPermissionBool } from '@/lib/permissionUtils';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/users/[id]
@@ -51,7 +53,9 @@ export async function GET(request, { params }) {
         u.email,
         u.status,
         u.user_role_type_id,
-        u.created_at,
+        u.create_access,
+        u.edit_access,
+        u.delete_access,
         COALESCE(r.role_type_name, 'Unassigned') AS role_type_name
        FROM \`user\` u
        LEFT JOIN \`user_role_types\` r 
@@ -68,9 +72,15 @@ export async function GET(request, { params }) {
       );
     }
 
+    const userRecord = rows[0];
     return NextResponse.json({
       success: true,
-      user: rows[0],
+      user: {
+        ...userRecord,
+        create_access: toPermissionBool(userRecord.create_access),
+        edit_access: toPermissionBool(userRecord.edit_access),
+        delete_access: toPermissionBool(userRecord.delete_access),
+      },
     });
   } catch (error) {
     console.error('GET /api/users/[id] error:', error);
@@ -124,7 +134,7 @@ export async function PUT(request, { params }) {
 
     // Verify user exists and belongs to this company
     const existing = await query(
-      `SELECT id, name, contact, email, status, user_role_type_id FROM \`user\` WHERE id = ? AND company_id = ? LIMIT 1`,
+      `SELECT id, name, contact, email, status, user_role_type_id, create_access, edit_access, delete_access FROM \`user\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [userId, companyId]
     );
 
@@ -167,10 +177,19 @@ export async function PUT(request, { params }) {
       }
 
       const hashedPassword = await bcrypt.hash(password, 10);
-      await query(
-        `UPDATE \`user\` SET password = ? WHERE id = ? AND company_id = ?`,
-        [hashedPassword, userId, companyId]
-      );
+      await withTransaction(async (conn) => {
+        await conn.execute(
+          `UPDATE \`user\` SET password = ? WHERE id = ? AND company_id = ?`,
+          [hashedPassword, userId, companyId]
+        );
+        await logAuditTrail({
+          tableName: 'user',
+          rowId: userId,
+          action: 'Update',
+          sessionUser,
+          connection: conn,
+        });
+      });
 
       return NextResponse.json({
         success: true,
@@ -188,7 +207,17 @@ export async function PUT(request, { params }) {
       );
     }
 
-    const { name, contact, email, password, user_role_type_id, status } = body;
+    const {
+      name,
+      contact,
+      email,
+      password,
+      user_role_type_id,
+      status,
+      create_access,
+      edit_access,
+      delete_access,
+    } = body;
 
     // --- Validation: Name ---
     if (!name || typeof name !== 'string' || !name.trim()) {
@@ -292,6 +321,19 @@ export async function PUT(request, { params }) {
       );
     }
 
+    const nextCreateAccess =
+      create_access !== undefined
+        ? toPermissionBool(create_access)
+        : toPermissionBool(existing[0].create_access);
+    const nextEditAccess =
+      edit_access !== undefined
+        ? toPermissionBool(edit_access)
+        : toPermissionBool(existing[0].edit_access);
+    const nextDeleteAccess =
+      delete_access !== undefined
+        ? toPermissionBool(delete_access)
+        : toPermissionBool(existing[0].delete_access);
+
     // --- Optional Password Update ---
     if (password && typeof password === 'string' && password.trim().length > 0) {
       if (password.length < 6) {
@@ -301,20 +343,63 @@ export async function PUT(request, { params }) {
         );
       }
       const hashedPassword = await bcrypt.hash(password, 10);
-      await query(
-        `UPDATE \`user\` 
-         SET name = ?, contact = ?, email = ?, password = ?, status = ?, user_role_type_id = ? 
-         WHERE id = ? AND company_id = ?`,
-        [cleanName, cleanContact, cleanEmail, hashedPassword, cleanStatus, roleId, userId, companyId]
-      );
+      await withTransaction(async (conn) => {
+        await conn.execute(
+          `UPDATE \`user\` 
+           SET name = ?, contact = ?, email = ?, password = ?, status = ?, user_role_type_id = ?,
+               create_access = ?, edit_access = ?, delete_access = ?
+           WHERE id = ? AND company_id = ?`,
+          [
+            cleanName,
+            cleanContact,
+            cleanEmail,
+            hashedPassword,
+            cleanStatus,
+            roleId,
+            nextCreateAccess ? 1 : 0,
+            nextEditAccess ? 1 : 0,
+            nextDeleteAccess ? 1 : 0,
+            userId,
+            companyId,
+          ]
+        );
+        await logAuditTrail({
+          tableName: 'user',
+          rowId: userId,
+          action: 'Update',
+          sessionUser,
+          connection: conn,
+        });
+      });
     } else {
       // Update without changing existing password
-      await query(
-        `UPDATE \`user\` 
-         SET name = ?, contact = ?, email = ?, status = ?, user_role_type_id = ? 
-         WHERE id = ? AND company_id = ?`,
-        [cleanName, cleanContact, cleanEmail, cleanStatus, roleId, userId, companyId]
-      );
+      await withTransaction(async (conn) => {
+        await conn.execute(
+          `UPDATE \`user\` 
+           SET name = ?, contact = ?, email = ?, status = ?, user_role_type_id = ?,
+               create_access = ?, edit_access = ?, delete_access = ?
+           WHERE id = ? AND company_id = ?`,
+          [
+            cleanName,
+            cleanContact,
+            cleanEmail,
+            cleanStatus,
+            roleId,
+            nextCreateAccess ? 1 : 0,
+            nextEditAccess ? 1 : 0,
+            nextDeleteAccess ? 1 : 0,
+            userId,
+            companyId,
+          ]
+        );
+        await logAuditTrail({
+          tableName: 'user',
+          rowId: userId,
+          action: 'Update',
+          sessionUser,
+          connection: conn,
+        });
+      });
     }
 
     return NextResponse.json({
@@ -329,6 +414,9 @@ export async function PUT(request, { params }) {
         status: cleanStatus,
         user_role_type_id: roleId,
         role_type_name: roleRows[0].role_type_name,
+        create_access: nextCreateAccess,
+        edit_access: nextEditAccess,
+        delete_access: nextDeleteAccess,
       },
     });
   } catch (error) {
@@ -384,10 +472,19 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    await query(
-      `DELETE FROM \`user\` WHERE id = ? AND company_id = ?`,
-      [userId, companyId]
-    );
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `DELETE FROM \`user\` WHERE id = ? AND company_id = ?`,
+        [userId, companyId]
+      );
+      await logAuditTrail({
+        tableName: 'user',
+        rowId: userId,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     return NextResponse.json({
       success: true,

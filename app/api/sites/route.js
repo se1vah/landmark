@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
 import { validateGstinStateCode } from '@/lib/gstinStateCodes';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/sites
@@ -28,7 +30,6 @@ export async function GET(request) {
              s.company_id,
              s.party_id,
              s.opening_balance,
-             s.bill_type,
              s.site_address1,
              s.site_address_line2,
              s.place,
@@ -40,10 +41,6 @@ export async function GET(request) {
              s.ship_to_gstin,
              s.notes,
              s.sez,
-             s.created_by,
-             s.created_at,
-             s.modified_by,
-             s.modified_at,
              p.party_name,
              p.mobile AS party_mobile,
              p.gst_number AS party_gst
@@ -69,7 +66,6 @@ export async function GET(request) {
         s.place LIKE ? OR
         s.state LIKE ? OR
         s.pincode LIKE ? OR
-        s.bill_type LIKE ? OR
         p.party_name LIKE ? OR
         s.ship_to_gstin LIKE ? OR
         s.notes LIKE ?
@@ -77,7 +73,7 @@ export async function GET(request) {
       const pattern = `%${searchQuery}%`;
       params.push(
         pattern, pattern, pattern, pattern, pattern,
-        pattern, pattern, pattern, pattern
+        pattern, pattern, pattern
       );
     }
 
@@ -120,6 +116,9 @@ export async function POST(request) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const body = await request.json();
 
@@ -152,8 +151,6 @@ export async function POST(request) {
     const place = body.place ? String(body.place).trim() : null;
     const state = body.state ? String(body.state).trim() : companyDbState || null;
     const pincode = body.pincode ? String(body.pincode).trim() : null;
-
-    const billType = body.bill_type === 'Per Month Only' ? 'Per Month Only' : 'Per Piece Only';
 
     let openingBalance = 0.00;
     if (body.opening_balance !== undefined && body.opening_balance !== null && body.opening_balance !== '') {
@@ -265,35 +262,41 @@ export async function POST(request) {
       }
     }
 
-    const creatorName = sessionUser.name || sessionUser.company_name || 'System';
+    const newSiteId = await withTransaction(async (conn) => {
+      const [insertResult] = await conn.execute(
+        `INSERT INTO \`site\`
+         (company_id, party_id, opening_balance, site_address1, site_address_line2,
+          place, state, pincode, SGST_CGST, IGST, gst_rate, ship_to_gstin, notes, sez)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          companyId,
+          partyId,
+          openingBalance,
+          siteAddress1,
+          siteAddress2,
+          place,
+          state,
+          pincode,
+          sgstCgst,
+          igst,
+          gstRate,
+          shipToGstin,
+          notes,
+          sez,
+        ]
+      );
 
-    const insertResult = await query(
-      `INSERT INTO \`site\`
-       (company_id, party_id, opening_balance, bill_type, site_address1, site_address_line2,
-        place, state, pincode, SGST_CGST, IGST, gst_rate, ship_to_gstin, notes, sez, created_by, modified_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        companyId,
-        partyId,
-        openingBalance,
-        billType,
-        siteAddress1,
-        siteAddress2,
-        place,
-        state,
-        pincode,
-        sgstCgst,
-        igst,
-        gstRate,
-        shipToGstin,
-        notes,
-        sez,
-        creatorName,
-        creatorName,
-      ]
-    );
+      const insertedId = insertResult.insertId;
+      await logAuditTrail({
+        tableName: 'site',
+        rowId: insertedId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
 
-    const newSiteId = insertResult.insertId;
+      return insertedId;
+    });
 
     const [newSite] = await query(
       `SELECT s.*, p.party_name

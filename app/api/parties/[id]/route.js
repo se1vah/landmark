@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
 import { validateGstinStateCode } from '@/lib/gstinStateCodes';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditEntries, logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/parties/[id]
@@ -71,6 +73,9 @@ export async function PUT(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
@@ -244,41 +249,46 @@ export async function PUT(request, { params }) {
       }
     }
 
-    const modifierName = sessionUser.name || sessionUser.company_name || 'System';
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `UPDATE \`parties\`
+         SET party_name = ?,
+             type = ?,
+             mobile = ?,
+             gst_registration_type = ?,
+             gst_number = ?,
+             pan_number = ?,
+             address_line1 = ?,
+             address_line2 = ?,
+             place = ?,
+             state = ?,
+             pincode = ?
+         WHERE id = ? AND company_id = ?`,
+        [
+          partyName,
+          recordType,
+          mobile,
+          gstRegType,
+          gstNumber,
+          panNumber,
+          addressLine1,
+          addressLine2,
+          place,
+          state,
+          pincode,
+          partyId,
+          companyId,
+        ]
+      );
 
-    await query(
-      `UPDATE \`parties\`
-       SET party_name = ?,
-           type = ?,
-           mobile = ?,
-           gst_registration_type = ?,
-           gst_number = ?,
-           pan_number = ?,
-           address_line1 = ?,
-           address_line2 = ?,
-           place = ?,
-           state = ?,
-           pincode = ?,
-           modified_by = ?,
-           modified_at = NOW()
-       WHERE id = ? AND company_id = ?`,
-      [
-        partyName,
-        recordType,
-        mobile,
-        gstRegType,
-        gstNumber,
-        panNumber,
-        addressLine1,
-        addressLine2,
-        place,
-        state,
-        pincode,
-        modifierName,
-        partyId,
-        companyId,
-      ]
-    );
+      await logAuditTrail({
+        tableName: 'parties',
+        rowId: partyId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     const [updatedParty] = await query(
       `SELECT p.*,
@@ -323,6 +333,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
     const partyId = Number(id);
@@ -349,18 +362,33 @@ export async function DELETE(request, { params }) {
 
     const entityLabel = rows[0].type === 'Vendor' ? 'Vendor' : 'Party';
 
-    // Count associated sites for informative response
-    const siteRows = await query(
-      `SELECT COUNT(*) AS count FROM \`site\` WHERE party_id = ? AND company_id = ?`,
-      [partyId, companyId]
-    );
-    const sitesDeleted = siteRows[0]?.count || 0;
+    const sitesDeleted = await withTransaction(async (conn) => {
+      // Capture associated sites removed by cascade before deleting the party
+      const [siteRows] = await conn.execute(
+        `SELECT id FROM \`site\` WHERE party_id = ? AND company_id = ?`,
+        [partyId, companyId]
+      );
 
-    // Delete record (foreign key CASCADE in schema also removes related sites)
-    await query(
-      `DELETE FROM \`parties\` WHERE id = ? AND company_id = ?`,
-      [partyId, companyId]
-    );
+      await conn.execute(
+        `DELETE FROM \`parties\` WHERE id = ? AND company_id = ?`,
+        [partyId, companyId]
+      );
+
+      const auditEntries = (siteRows || []).map((s) => ({
+        tableName: 'site',
+        rowId: s.id,
+        action: 'Delete',
+      }));
+      auditEntries.push({
+        tableName: 'parties',
+        rowId: partyId,
+        action: 'Delete',
+      });
+
+      await logAuditEntries(auditEntries, { sessionUser, connection: conn });
+
+      return (siteRows || []).length;
+    });
 
     return NextResponse.json({
       success: true,

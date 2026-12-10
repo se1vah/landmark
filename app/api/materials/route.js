@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/materials
@@ -98,6 +100,9 @@ export async function POST(request) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
 
     let body;
@@ -170,12 +175,23 @@ export async function POST(request) {
       );
     }
 
-    const insertResult = await query(
-      `INSERT INTO \`material\` (material_name, per_day_rate, per_month_rate, company_id) VALUES (?, ?, ?, ?)`,
-      [materialName, perDayRate, perMonthRate, companyId]
-    );
+    const newMaterialId = await withTransaction(async (conn) => {
+      const [insertResult] = await conn.execute(
+        `INSERT INTO \`material\` (material_name, per_day_rate, per_month_rate, company_id) VALUES (?, ?, ?, ?)`,
+        [materialName, perDayRate, perMonthRate, companyId]
+      );
 
-    const newMaterialId = insertResult.insertId;
+      const insertedId = insertResult.insertId;
+      await logAuditTrail({
+        tableName: 'material',
+        rowId: insertedId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
+
+      return insertedId;
+    });
 
     const [newMaterial] = await query(
       `SELECT id, material_name, per_day_rate, per_month_rate, company_id FROM \`material\` WHERE id = ? AND company_id = ? LIMIT 1`,

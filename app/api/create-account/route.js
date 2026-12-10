@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 export async function POST(request) {
   try {
@@ -250,13 +251,27 @@ export async function POST(request) {
       hashedPassword,
     ];
 
-    const result = await query(insertSql, insertParams);
+    const cleanCompanyName = company_name.trim();
+    const companyId = await withTransaction(async (conn) => {
+      const [result] = await conn.execute(insertSql, insertParams);
+      const insertedId = result.insertId;
+
+      await logAuditTrail({
+        tableName: 'company',
+        rowId: insertedId,
+        action: 'Create',
+        createdBy: cleanCompanyName,
+        connection: conn,
+      });
+
+      return insertedId;
+    });
 
     return NextResponse.json(
       {
         success: true,
         message: 'Company account created successfully! Please log in with your credentials.',
-        companyId: result.insertId,
+        companyId,
       },
       { status: 201 }
     );

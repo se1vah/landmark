@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { buildPermissionState } from '@/lib/permissionUtils';
 
 export async function GET() {
   try {
@@ -16,6 +17,7 @@ export async function GET() {
     if (sessionUser.type === 'staff') {
       const userRows = await query(
         `SELECT u.id, u.company_id, u.name, u.contact, u.email, u.status, u.user_role_type_id,
+                u.create_access, u.edit_access, u.delete_access,
                 c.company_name, c.state AS company_state, c.company_logo,
                 COALESCE(r.role_type_name, 'Staff') AS role_type_name
          FROM \`user\` u
@@ -33,6 +35,7 @@ export async function GET() {
       }
 
       const user = userRows[0];
+      const staffPermissions = buildPermissionState(user, false);
       return NextResponse.json({
         success: true,
         type: 'staff',
@@ -45,7 +48,11 @@ export async function GET() {
           role: user.role_type_name,
           role_type_name: user.role_type_name,
           user_role_type_id: user.user_role_type_id,
+          create_access: staffPermissions.create_access,
+          edit_access: staffPermissions.edit_access,
+          delete_access: staffPermissions.delete_access,
         },
+        permissions: staffPermissions,
         company: {
           id: user.company_id,
           company_name: user.company_name,
@@ -58,7 +65,7 @@ export async function GET() {
     // Fetch full fresh profile for company (excluding password)
     const rows = await query(
       `SELECT id, company_name, gstin, pan_number, address_line1, address_line2,
-              city, district, state, pincode, phone, email, status, company_logo, created_at, updated_at
+              city, district, state, pincode, phone, email, status, company_logo
        FROM company WHERE id = ? LIMIT 1`,
       [sessionUser.id]
     );
@@ -71,11 +78,18 @@ export async function GET() {
     }
 
     const company = rows[0];
+    const adminPermissions = buildPermissionState(null, true);
 
     return NextResponse.json({
       success: true,
       type: 'company',
-      company,
+      company: {
+        ...company,
+        create_access: true,
+        edit_access: true,
+        delete_access: true,
+      },
+      permissions: adminPermissions,
     });
   } catch (error) {
     console.error('Auth check error:', error);

@@ -1,7 +1,8 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 const COMPANY_PUBLIC_COLUMNS = `
   id, company_name, email, phone, status, gstin, pan_number,
@@ -290,31 +291,40 @@ export async function PUT(request) {
     }
     // --- Banking / Settings Partial Update ---
     if (!hasProfileFields) {
-      await query(
-        `UPDATE company SET
-          name_of_the_bank = ?,
-          account_name = ?,
-          account_no = ?,
-          ifc_code = ?,
-          company_logo = ?,
-          qr_code = ?,
-          authorized_signature = ?,
-          updated_at = NOW()
-         WHERE id = ?`,
-        [
-          nextBankName,
-          nextAccountName,
-          nextAccountNo,
-          nextIfscCode,
-          nextCompanyLogo,
-          nextQrCode,
-          nextAuthorizedSignature,
-          companyId,
-        ]
-      );
+      await withTransaction(async (conn) => {
+        await conn.execute(
+          `UPDATE company SET
+            name_of_the_bank = ?,
+            account_name = ?,
+            account_no = ?,
+            ifc_code = ?,
+            company_logo = ?,
+            qr_code = ?,
+            authorized_signature = ?
+           WHERE id = ?`,
+          [
+            nextBankName,
+            nextAccountName,
+            nextAccountNo,
+            nextIfscCode,
+            nextCompanyLogo,
+            nextQrCode,
+            nextAuthorizedSignature,
+            companyId,
+          ]
+        );
+
+        await logAuditTrail({
+          tableName: 'company',
+          rowId: companyId,
+          action: 'Update',
+          sessionUser,
+          connection: conn,
+        });
+      });
 
       const updatedRows = await query(
-        `SELECT ${COMPANY_PUBLIC_COLUMNS}, created_at, updated_at
+        `SELECT ${COMPANY_PUBLIC_COLUMNS}
          FROM company
          WHERE id = ?
          LIMIT 1`,
@@ -548,8 +558,7 @@ export async function PUT(request) {
           company_logo = ?,
           qr_code = ?,
           authorized_signature = ?,
-          password = ?,
-          updated_at = NOW()
+          password = ?
         WHERE id = ?
       `;
       updateParams = [
@@ -594,8 +603,7 @@ export async function PUT(request) {
           ifc_code = ?,
           company_logo = ?,
           qr_code = ?,
-          authorized_signature = ?,
-          updated_at = NOW()
+          authorized_signature = ?
         WHERE id = ?
       `;
       updateParams = [
@@ -621,10 +629,19 @@ export async function PUT(request) {
       ];
     }
 
-    await query(updateSql, updateParams);
+    await withTransaction(async (conn) => {
+      await conn.execute(updateSql, updateParams);
+      await logAuditTrail({
+        tableName: 'company',
+        rowId: companyId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     const updatedRows = await query(
-      `SELECT ${COMPANY_PUBLIC_COLUMNS}, created_at, updated_at
+      `SELECT ${COMPANY_PUBLIC_COLUMNS}
        FROM company 
        WHERE id = ? 
        LIMIT 1`,

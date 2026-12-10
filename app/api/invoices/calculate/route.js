@@ -34,7 +34,7 @@ export async function GET(request) {
 
     // Verify site belongs to logged-in company
     const siteRows = await query(
-      `SELECT id, party_id, bill_type, gst_rate, SGST_CGST, IGST
+      `SELECT id, party_id, gst_rate, SGST_CGST, IGST
        FROM \`site\`
        WHERE id = ? AND company_id = ?
        LIMIT 1`,
@@ -51,18 +51,18 @@ export async function GET(request) {
     const takenRows = await query(
       `SELECT
         ci.id,
-        ci.challan_no,
+        ci.challan_id,
         ci.material_id,
         ci.qty,
         m.material_name,
         m.per_day_rate,
         m.per_month_rate,
-        DATE_FORMAT(COALESCE(ci.issue_date, c.date_and_time, c.created_at), '%Y-%m-%d') AS taken_date
+        DATE_FORMAT(COALESCE(ci.issue_date, c.date_and_time), '%Y-%m-%d') AS taken_date
        FROM \`challan_items\` ci
-       INNER JOIN \`challan\` c ON c.challan_no = ci.challan_no AND c.company_id = ci.company_id
+       INNER JOIN \`challan\` c ON c.id = ci.challan_id AND c.company_id = ci.company_id
        INNER JOIN \`material\` m ON m.id = ci.material_id AND m.company_id = ci.company_id
        WHERE c.site_id = ? AND c.company_id = ? AND c.challan_type = 'Taken'
-       ORDER BY taken_date ASC, c.challan_no ASC, ci.id ASC`,
+       ORDER BY taken_date ASC, c.id ASC, ci.id ASC`,
       [siteId, companyId]
     );
 
@@ -70,12 +70,12 @@ export async function GET(request) {
     const returnRows = await query(
       `SELECT
         ri.id,
-        ri.challan_no,
+        ri.challan_id,
         ri.material_id,
         ri.qty,
         DATE_FORMAT(ri.return_date, '%Y-%m-%d') AS return_date
        FROM \`return_items\` ri
-       INNER JOIN \`challan\` c ON c.challan_no = ri.challan_no AND c.company_id = ri.company_id
+       INNER JOIN \`challan\` c ON c.id = ri.challan_id AND c.company_id = ri.company_id
        WHERE c.site_id = ? AND c.company_id = ? AND c.challan_type = 'Return'
        ORDER BY return_date ASC, ri.id ASC`,
       [siteId, companyId]

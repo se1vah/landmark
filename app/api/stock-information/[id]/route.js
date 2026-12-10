@@ -1,11 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
+import {
+  validateStockPartyInput,
+  resolveOrCreateStockParty,
+  fetchJoinedPartyPurchased,
+} from '@/lib/stockInformation';
+import { requireActionPermission } from '@/lib/permissions';
+import { resolveAuditActor, logAuditEntries } from '@/lib/auditTrail';
 
 /**
  * GET /api/stock-information/[id]
  * Fetches individual purchased stock details belonging to the logged-in company,
- * plus aggregated party summary and purchase history for that party name.
+ * plus aggregated party summary and purchase history for that party (party_id).
  */
 export async function GET(request, { params }) {
   try {
@@ -28,31 +35,33 @@ export async function GET(request, { params }) {
       );
     }
 
-    const partyRows = await query(
-      `SELECT id, party_name, contact, advance_paid, remarks, company_id, created_at, updated_at
-       FROM \`party_purchased\`
-       WHERE id = ? AND company_id = ?
-       LIMIT 1`,
-      [stockId, companyId]
-    );
+    const baseParty = await fetchJoinedPartyPurchased(query, stockId, companyId);
 
-    if (!partyRows || partyRows.length === 0) {
+    if (!baseParty) {
       return NextResponse.json(
         { success: false, code: 'NOT_FOUND', message: 'Stock record not found in your company.' },
         { status: 404 }
       );
     }
 
-    const baseParty = partyRows[0];
-
-    // Fetch all purchase records with the same Party Name for aggregated view
-    const allPartyPurchases = await query(
-      `SELECT id, party_name, contact, advance_paid, remarks, company_id, created_at, updated_at
-       FROM \`party_purchased\`
-       WHERE company_id = ? AND TRIM(LOWER(party_name)) = TRIM(LOWER(?))
-       ORDER BY id ASC`,
-      [companyId, baseParty.party_name]
-    );
+    // Fetch all purchase records with the same Party ID for aggregated view
+    const allPartyPurchases = baseParty.party_id
+      ? await query(
+          `SELECT
+             pp.id,
+             pp.party_id,
+             COALESCE(NULLIF(TRIM(p.party_name), ''), 'Unnamed Party') AS party_name,
+             pp.contact,
+             pp.advance_paid,
+             pp.remarks,
+             pp.company_id
+           FROM \`party_purchased\` pp
+           LEFT JOIN \`parties\` p ON p.id = pp.party_id AND p.company_id = pp.company_id
+           WHERE pp.company_id = ? AND pp.party_id = ?
+           ORDER BY pp.id ASC`,
+          [companyId, baseParty.party_id]
+        )
+      : [baseParty];
 
     const purchaseIds = allPartyPurchases.map((p) => p.id);
     const placeholders = purchaseIds.map(() => '?').join(',');
@@ -118,11 +127,11 @@ export async function GET(request, { params }) {
       const pMats = matsByPurchase.get(p.id) || [];
       return {
         id: p.id,
-        party_name: p.party_name,
+        party_id: p.party_id ? Number(p.party_id) : null,
+        party_name: (p.party_name || '').trim() || 'Unnamed Party',
         contact: p.contact,
         advance_paid: adv,
         remarks: p.remarks,
-        created_at: p.created_at,
         materials: pMats,
         total_qty: pMats.reduce((sum, m) => sum + m.qty, 0),
       };
@@ -134,11 +143,11 @@ export async function GET(request, { params }) {
       success: true,
       record: {
         id: baseParty.id,
-        party_name: baseParty.party_name.trim(),
+        party_id: baseParty.party_id ? Number(baseParty.party_id) : null,
+        party_name: (baseParty.party_name || '').trim() || 'Unnamed Party',
         contact: contactList.join(', ') || null,
         advance_paid: totalAdvancePaid,
         remarks: remarksList.join(' | ') || null,
-        created_at: allPartyPurchases[0]?.created_at || baseParty.created_at,
         record_ids: purchaseIds,
         entries_count: purchaseIds.length,
         materials,
@@ -169,6 +178,9 @@ export async function PUT(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
@@ -203,17 +215,11 @@ export async function PUT(request, { params }) {
       );
     }
 
-    // 1. Validate Party Name
-    const partyName = body.party_name ? String(body.party_name).trim() : '';
-    if (!partyName) {
+    // 1. Validate Party ID or Party Name
+    const partyInput = validateStockPartyInput(body);
+    if (partyInput.error) {
       return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', message: 'Party Name is required.' },
-        { status: 400 }
-      );
-    }
-    if (partyName.length > 255) {
-      return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', message: 'Party Name cannot exceed 255 characters.' },
+        { success: false, ...partyInput.error },
         { status: 400 }
       );
     }
@@ -317,12 +323,26 @@ export async function PUT(request, { params }) {
     }
 
     // 4. Update only this purchase entry and its materials inside an atomic transaction
-    await withTransaction(async (conn) => {
+    const resolvedPartyName = await withTransaction(async (conn) => {
+      const createdBy = await resolveAuditActor(sessionUser, conn);
+      const { partyId, partyName } = await resolveOrCreateStockParty(conn, {
+        companyId,
+        partyInput,
+        contact,
+        createdBy,
+        sessionUser,
+      });
+
       await conn.execute(
         `UPDATE \`party_purchased\`
-         SET party_name = ?, contact = ?, advance_paid = ?, remarks = ?, updated_at = NOW()
+         SET party_id = ?, contact = ?, advance_paid = ?, remarks = ?
          WHERE id = ? AND company_id = ?`,
-        [partyName, contact, advancePaid, remarks, stockId, companyId]
+        [partyId, contact, advancePaid, remarks, stockId, companyId]
+      );
+
+      const [oldMaterialRows] = await conn.execute(
+        `SELECT id FROM \`party_purchased_materials\` WHERE party_purchased_id = ? AND company_id = ?`,
+        [stockId, companyId]
       );
 
       await conn.execute(
@@ -330,23 +350,35 @@ export async function PUT(request, { params }) {
         [stockId, companyId]
       );
 
+      const auditEntries = [
+        { tableName: 'party_purchased', rowId: stockId, action: 'Update' },
+        ...(oldMaterialRows || []).map((row) => ({
+          tableName: 'party_purchased_materials',
+          rowId: row.id,
+          action: 'Delete',
+        })),
+      ];
+
       for (const it of validatedItems) {
-        await conn.execute(
+        const [itemInsert] = await conn.execute(
           `INSERT INTO \`party_purchased_materials\` (
             company_id, party_purchased_id, material_id, qty
           ) VALUES (?, ?, ?, ?)`,
           [companyId, stockId, it.material_id, it.qty]
         );
+        auditEntries.push({
+          tableName: 'party_purchased_materials',
+          rowId: itemInsert.insertId,
+          action: 'Create',
+        });
       }
+
+      await logAuditEntries(auditEntries, { createdBy, connection: conn });
+
+      return partyName;
     });
 
-    const [updatedParty] = await query(
-      `SELECT id, party_name, contact, advance_paid, remarks, company_id, created_at, updated_at
-       FROM \`party_purchased\`
-       WHERE id = ? AND company_id = ?
-       LIMIT 1`,
-      [stockId, companyId]
-    );
+    const updatedParty = await fetchJoinedPartyPurchased(query, stockId, companyId);
 
     const updatedMaterials = await query(
       `SELECT ppm.id, ppm.material_id, ppm.qty, m.material_name
@@ -359,7 +391,7 @@ export async function PUT(request, { params }) {
 
     return NextResponse.json({
       success: true,
-      message: `Purchase entry for "${partyName}" updated successfully.`,
+      message: `Purchase entry for "${resolvedPartyName}" updated successfully.`,
       record: {
         ...updatedParty,
         advance_paid: parseFloat(updatedParty.advance_paid) || 0,
@@ -373,9 +405,14 @@ export async function PUT(request, { params }) {
     });
   } catch (error) {
     console.error('PUT /api/stock-information/[id] error:', error);
+    const status = error.status === 400 ? 400 : 500;
     return NextResponse.json(
-      { success: false, code: 'SERVER_ERROR', message: error.message || 'Failed to update purchase entry.' },
-      { status: 500 }
+      {
+        success: false,
+        code: error.code || (status === 400 ? 'VALIDATION_ERROR' : 'SERVER_ERROR'),
+        message: error.message || 'Failed to update purchase entry.',
+      },
+      { status }
     );
   }
 }
@@ -395,6 +432,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const stockId = Number(resolvedParams.id);
@@ -408,29 +448,33 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    const existingRows = await query(
-      `SELECT id, party_name FROM \`party_purchased\` WHERE id = ? AND company_id = ? LIMIT 1`,
-      [stockId, companyId]
-    );
+    const existingPartyRow = await fetchJoinedPartyPurchased(query, stockId, companyId);
 
-    if (!existingRows || existingRows.length === 0) {
+    if (!existingPartyRow) {
       return NextResponse.json(
         { success: false, code: 'NOT_FOUND', message: 'Stock record not found in your company.' },
         { status: 404 }
       );
     }
 
-    const partyName = existingRows[0].party_name;
+    const partyId = existingPartyRow.party_id;
+    const partyName = existingPartyRow.party_name;
 
     await withTransaction(async (conn) => {
-      if (scope === 'party') {
+      const auditEntries = [];
+
+      if (scope === 'party' && partyId) {
         const [matchingRows] = await conn.execute(
-          `SELECT id FROM \`party_purchased\` WHERE company_id = ? AND TRIM(LOWER(party_name)) = TRIM(LOWER(?))`,
-          [companyId, partyName]
+          `SELECT id FROM \`party_purchased\` WHERE company_id = ? AND party_id = ?`,
+          [companyId, partyId]
         );
         const idsToDelete = (matchingRows || []).map((r) => r.id);
         if (idsToDelete.length > 0) {
           const placeholders = idsToDelete.map(() => '?').join(',');
+          const [materialRows] = await conn.execute(
+            `SELECT id FROM \`party_purchased_materials\` WHERE party_purchased_id IN (${placeholders}) AND company_id = ?`,
+            [...idsToDelete, companyId]
+          );
           await conn.execute(
             `DELETE FROM \`party_purchased_materials\` WHERE party_purchased_id IN (${placeholders}) AND company_id = ?`,
             [...idsToDelete, companyId]
@@ -439,8 +483,18 @@ export async function DELETE(request, { params }) {
             `DELETE FROM \`party_purchased\` WHERE id IN (${placeholders}) AND company_id = ?`,
             [...idsToDelete, companyId]
           );
+          for (const mRow of materialRows || []) {
+            auditEntries.push({ tableName: 'party_purchased_materials', rowId: mRow.id, action: 'Delete' });
+          }
+          for (const ppId of idsToDelete) {
+            auditEntries.push({ tableName: 'party_purchased', rowId: ppId, action: 'Delete' });
+          }
         }
       } else {
+        const [materialRows] = await conn.execute(
+          `SELECT id FROM \`party_purchased_materials\` WHERE party_purchased_id = ? AND company_id = ?`,
+          [stockId, companyId]
+        );
         await conn.execute(
           `DELETE FROM \`party_purchased_materials\` WHERE party_purchased_id = ? AND company_id = ?`,
           [stockId, companyId]
@@ -449,7 +503,13 @@ export async function DELETE(request, { params }) {
           `DELETE FROM \`party_purchased\` WHERE id = ? AND company_id = ?`,
           [stockId, companyId]
         );
+        for (const mRow of materialRows || []) {
+          auditEntries.push({ tableName: 'party_purchased_materials', rowId: mRow.id, action: 'Delete' });
+        }
+        auditEntries.push({ tableName: 'party_purchased', rowId: stockId, action: 'Delete' });
       }
+
+      await logAuditEntries(auditEntries, { sessionUser, connection: conn });
     });
 
     return NextResponse.json({

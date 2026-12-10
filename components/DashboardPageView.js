@@ -2,63 +2,123 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import ToastNotification from '@/components/ToastNotification';
+import { getCurrentIstDateYmd, parseDateTimeParts } from '@/lib/dateTime';
+
+const formatNumber = (val) => {
+  const num = Number(val);
+  if (isNaN(num)) return '0';
+  return new Intl.NumberFormat('en-IN').format(num);
+};
+
+const formatCurrency = (val) => {
+  const num = parseFloat(val);
+  if (isNaN(num)) return '₹0.00';
+  return new Intl.NumberFormat('en-IN', {
+    style: 'currency',
+    currency: 'INR',
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 2,
+  }).format(num);
+};
+
+const formatShortDate = (ymd) => {
+  if (!ymd) return '—';
+  const parts = parseDateTimeParts(ymd);
+  if (!parts) return ymd;
+  const utcRef = new Date(Date.UTC(parts.year, parts.month - 1, parts.day));
+  if (isNaN(utcRef.getTime())) return ymd;
+  return utcRef.toLocaleDateString('en-IN', {
+    timeZone: 'UTC',
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric',
+  });
+};
 
 export default function DashboardPageView() {
-  // ==========================================
-  // STATE: RAW API DATA
-  // ==========================================
+  // Default Date Range: 1st of current IST month through Today
+  const initialDates = useMemo(() => {
+    const today = getCurrentIstDateYmd();
+    const monthStart = `${today.slice(0, 7)}-01`;
+    return { from: monthStart, to: today };
+  }, []);
+
+  // Draft inputs & applied range
+  const [fromDateInput, setFromDateInput] = useState(initialDates.from);
+  const [toDateInput, setToDateInput] = useState(initialDates.to);
+  const [appliedRange, setAppliedRange] = useState(initialDates);
+  const [dateError, setDateError] = useState('');
+
+  // Top summary counts
+  const [summaryCounts, setSummaryCounts] = useState({
+    parties: 0,
+    sites: 0,
+    vendors: 0,
+  });
+
+  // Date-filtered metrics
+  const [challansCount, setChallansCount] = useState(0);
+  const [paymentsReceivedTotal, setPaymentsReceivedTotal] = useState(0);
+
+  // Material stock overview raw data
   const [materials, setMaterials] = useState([]);
-  const [sites, setSites] = useState([]);
+  const [stockRecords, setStockRecords] = useState([]);
   const [takenItems, setTakenItems] = useState([]);
   const [returnChallans, setReturnChallans] = useState([]);
-  const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
 
-  // Pagination state
-  const [currentPage, setCurrentPage] = useState(1);
-  const [pageSize, setPageSize] = useState(25);
-
-  // Site Detail Modal state
-  const [selectedSiteRow, setSelectedSiteRow] = useState(null);
-
-  // Toast Notification state
+  // Loading & Error states
+  const [loadingBase, setLoadingBase] = useState(true);
+  const [loadingRange, setLoadingRange] = useState(true);
   const [notification, setNotification] = useState(null);
-  const showToast = (message, type = 'success') => {
+
+  const showToast = useCallback((message, type = 'error') => {
     setNotification({ type, message });
     setTimeout(() => {
       setNotification((curr) => (curr?.message === message ? null : curr));
     }, 4500);
-  };
+  }, []);
 
-  // ==========================================
-  // DATA FETCHING: REUSE EXISTING APIS
-  // - /api/materials?sort=id_asc (dynamic material columns)
-  // - /api/sites (site names)
-  // - /api/challan-items?challan_type=Taken (taken quantities)
-  // - /api/challans?challan_type=Return&include_items=1 (return_items quantities)
-  // ==========================================
-  const fetchDashboardData = useCallback(async () => {
+  // Fetch company-wide summary counts & stock overview inputs
+  const fetchBaseData = useCallback(async () => {
     try {
-      setLoading(true);
-      const [matRes, siteRes, takenRes, returnRes] = await Promise.all([
-        fetch('/api/materials?sort=id_asc', { cache: 'no-store' }),
+      setLoadingBase(true);
+      const [partiesRes, sitesRes, materialsRes, stockRes, takenRes, returnRes] = await Promise.all([
+        fetch('/api/parties?type=all', { cache: 'no-store' }),
         fetch('/api/sites', { cache: 'no-store' }),
+        fetch('/api/materials?sort=id_asc', { cache: 'no-store' }),
+        fetch('/api/stock-information', { cache: 'no-store' }),
         fetch('/api/challan-items?challan_type=Taken', { cache: 'no-store' }),
         fetch('/api/challans?challan_type=Return&include_items=1', { cache: 'no-store' }),
       ]);
 
-      const [matData, siteData, takenData, returnData] = await Promise.all([
-        matRes.json(),
-        siteRes.json(),
-        takenRes.json(),
-        returnRes.json(),
-      ]);
+      const [partiesData, sitesData, materialsData, stockData, takenData, returnData] =
+        await Promise.all([
+          partiesRes.json(),
+          sitesRes.json(),
+          materialsRes.json(),
+          stockRes.json(),
+          takenRes.json(),
+          returnRes.json(),
+        ]);
 
-      if (matData.success && Array.isArray(matData.materials)) {
-        setMaterials(matData.materials);
+      const allParties =
+        partiesData.success && Array.isArray(partiesData.parties) ? partiesData.parties : [];
+      const partiesOnlyCount = allParties.filter((p) => p.type !== 'Vendor').length;
+      const vendorsOnlyCount = allParties.filter((p) => p.type === 'Vendor').length;
+      const sitesCount =
+        sitesData.success && Array.isArray(sitesData.sites) ? sitesData.sites.length : 0;
+
+      setSummaryCounts({
+        parties: partiesOnlyCount,
+        sites: sitesCount,
+        vendors: vendorsOnlyCount,
+      });
+
+      if (materialsData.success && Array.isArray(materialsData.materials)) {
+        setMaterials(materialsData.materials);
       }
-      if (siteData.success && Array.isArray(siteData.sites)) {
-        setSites(siteData.sites);
+      if (stockData.success && Array.isArray(stockData.records)) {
+        setStockRecords(stockData.records);
       }
       if (takenData.success && Array.isArray(takenData.items)) {
         setTakenItems(takenData.items);
@@ -67,785 +127,457 @@ export default function DashboardPageView() {
         setReturnChallans(returnData.challans);
       }
 
-      if (!matData.success || !siteData.success || !takenData.success || !returnData.success) {
-        showToast('Some dashboard data could not be loaded completely.', 'error');
+      if (
+        !partiesData.success ||
+        !sitesData.success ||
+        !materialsData.success ||
+        !stockData.success ||
+        !takenData.success ||
+        !returnData.success
+      ) {
+        showToast('Some dashboard summary or stock data failed to load completely.', 'error');
       }
     } catch (err) {
-      console.error('Error loading dashboard stock data:', err);
-      showToast('Network error while loading site-wise material stock.', 'error');
+      console.error('Dashboard base fetch error:', err);
+      showToast('Network error while loading dashboard data.', 'error');
     } finally {
-      setLoading(false);
+      setLoadingBase(false);
     }
-  }, []);
+  }, [showToast]);
+
+  // Fetch date-filtered Challans Count & Payments Received Total
+  const fetchDateRangeData = useCallback(
+    async (from, to) => {
+      try {
+        setLoadingRange(true);
+        const challanQs = new URLSearchParams({ from_date: from, to_date: to });
+        const paymentQs = new URLSearchParams({
+          category: 'Received',
+          from_date: from,
+          to_date: to,
+        });
+
+        const [challanRes, paymentRes] = await Promise.all([
+          fetch(`/api/challans?${challanQs.toString()}`, { cache: 'no-store' }),
+          fetch(`/api/payments?${paymentQs.toString()}`, { cache: 'no-store' }),
+        ]);
+
+        const [challanData, paymentData] = await Promise.all([
+          challanRes.json(),
+          paymentRes.json(),
+        ]);
+
+        if (challanData.success && Array.isArray(challanData.challans)) {
+          setChallansCount(challanData.challans.length);
+        } else {
+          setChallansCount(0);
+        }
+
+        if (paymentData.success && Array.isArray(paymentData.payments)) {
+          const totalReceived = paymentData.payments.reduce(
+            (sum, p) => sum + (parseFloat(p.amount) || 0),
+            0
+          );
+          setPaymentsReceivedTotal(totalReceived);
+        } else {
+          setPaymentsReceivedTotal(0);
+        }
+
+        if (!challanData.success || !paymentData.success) {
+          showToast('Failed to fetch date-filtered challan or payment totals.', 'error');
+        }
+      } catch (err) {
+        console.error('Dashboard date-range fetch error:', err);
+        showToast('Network error while loading date-filtered metrics.', 'error');
+      } finally {
+        setLoadingRange(false);
+      }
+    },
+    [showToast]
+  );
 
   useEffect(() => {
-    fetchDashboardData();
-  }, [fetchDashboardData]);
+    fetchBaseData();
+    fetchDateRangeData(initialDates.from, initialDates.to);
+  }, [fetchBaseData, fetchDateRangeData, initialDates.from, initialDates.to]);
 
-  // Helper: clean site display name (matches "Issued To" reference layout)
-  const formatSiteName = useCallback((siteObj, fallbackAddr1, fallbackPlace) => {
-    const addr1 = (siteObj?.site_address1 || fallbackAddr1 || '').trim();
-    const place = (siteObj?.place || fallbackPlace || '').trim();
-    if (addr1 && place && !addr1.toLowerCase().includes(place.toLowerCase())) {
-      return `${addr1}, ${place}`;
+  const handleApplyDateFilter = (e) => {
+    e.preventDefault();
+    if (!fromDateInput || !toDateInput) {
+      const msg = 'Please select both From Date and To Date.';
+      setDateError(msg);
+      showToast(msg, 'error');
+      return;
     }
-    return addr1 || place || 'Unknown Site';
-  }, []);
+    if (fromDateInput > toDateInput) {
+      const msg = 'From Date cannot be later than To Date.';
+      setDateError(msg);
+      showToast(msg, 'error');
+      return;
+    }
 
-  // ==========================================
-  // DYNAMIC MATERIAL COLUMNS
-  // ==========================================
-  const displayColumnsMaterials = useMemo(() => {
-    const seen = new Set();
-    const cols = [];
+    setDateError('');
+    setAppliedRange({ from: fromDateInput, to: toDateInput });
+    fetchDateRangeData(fromDateInput, toDateInput);
+  };
 
-    materials.forEach((m) => {
-      const id = Number(m.id);
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        cols.push({ id, material_name: m.material_name });
-      }
+  // Compute Purchased, Issued (Taken - Returned), and Available for every company material
+  const materialStockCards = useMemo(() => {
+    const purchasedByMatId = new Map();
+    stockRecords.forEach((rec) => {
+      const qMap = rec.quantitiesByMaterialId || {};
+      Object.entries(qMap).forEach(([matIdStr, qty]) => {
+        const matId = Number(matIdStr);
+        if (matId) {
+          purchasedByMatId.set(matId, (purchasedByMatId.get(matId) || 0) + (Number(qty) || 0));
+        }
+      });
     });
 
+    const takenByMatId = new Map();
     takenItems.forEach((it) => {
-      const id = Number(it.material_id);
-      if (id && !seen.has(id)) {
-        seen.add(id);
-        cols.push({ id, material_name: it.material_name || `Material #${id}` });
+      const matId = Number(it.material_id);
+      if (matId) {
+        takenByMatId.set(matId, (takenByMatId.get(matId) || 0) + (Number(it.qty) || 0));
       }
     });
 
-    return cols;
-  }, [materials, takenItems]);
-
-  // ==========================================
-  // AGGREGATE TAKEN & RETURNED QUANTITIES BY (site_id, material_id)
-  // Available Quantity = Total Taken Quantity - Total Returned Quantity
-  // ==========================================
-  const { siteStockRows, summaryTotals } = useMemo(() => {
-    const siteMetaMap = new Map();
-    sites.forEach((s) => {
-      siteMetaMap.set(Number(s.id), s);
-    });
-
-    // Map<siteId, { site_id, site_name, party_name, materialsMap: Map<materialId, { material_id, material_name, taken, returned, available, hasActivity }> }>
-    const siteMap = new Map();
-
-    const ensureSiteEntry = (siteId, fallbackAddr1 = '', fallbackPlace = '', fallbackParty = '') => {
-      const sId = Number(siteId);
-      if (!sId || isNaN(sId)) return null;
-      if (!siteMap.has(sId)) {
-        const meta = siteMetaMap.get(sId);
-        siteMap.set(sId, {
-          site_id: sId,
-          site_name: formatSiteName(meta, fallbackAddr1, fallbackPlace),
-          party_name: (meta?.party_name || fallbackParty || '').trim(),
-          materialsMap: new Map(),
-        });
-      }
-      return siteMap.get(sId);
-    };
-
-    const ensureMaterialEntry = (siteEntry, materialId, materialName) => {
-      const mId = Number(materialId);
-      if (!mId || isNaN(mId)) return null;
-      if (!siteEntry.materialsMap.has(mId)) {
-        siteEntry.materialsMap.set(mId, {
-          material_id: mId,
-          material_name: materialName || `Material #${mId}`,
-          taken: 0,
-          returned: 0,
-          available: 0,
-          hasActivity: false,
-        });
-      }
-      return siteEntry.materialsMap.get(mId);
-    };
-
-    // 1. Group Taken quantities from challan_items by site_id + material_id
-    takenItems.forEach((it) => {
-      const siteEntry = ensureSiteEntry(it.site_id, it.site_address1, it.place, it.customer_name);
-      if (!siteEntry) return;
-      const matEntry = ensureMaterialEntry(siteEntry, it.material_id, it.material_name);
-      if (!matEntry) return;
-
-      matEntry.taken += Number(it.qty) || 0;
-      matEntry.hasActivity = true;
-    });
-
-    // 2. Group Returned quantities from return_items (via Return challans) by site_id + material_id
+    const returnedByMatId = new Map();
     returnChallans.forEach((ch) => {
-      const siteEntry = ensureSiteEntry(ch.site_id, ch.site_address1, ch.place, ch.party_name || ch.customer_name);
-      if (!siteEntry) return;
-
       const items = Array.isArray(ch.items) ? ch.items : [];
       items.forEach((it) => {
-        const matEntry = ensureMaterialEntry(siteEntry, it.material_id, it.material_name);
-        if (!matEntry) return;
-
-        matEntry.returned += Number(it.qty) || 0;
-        matEntry.hasActivity = true;
+        const matId = Number(it.material_id);
+        if (matId) {
+          returnedByMatId.set(matId, (returnedByMatId.get(matId) || 0) + (Number(it.qty) || 0));
+        }
       });
     });
 
-    let grandTaken = 0;
-    let grandReturned = 0;
-    let grandAvailable = 0;
+    return materials.map((mat) => {
+      const matId = Number(mat.id);
+      const purchased = purchasedByMatId.get(matId) || 0;
+      const totalTaken = takenByMatId.get(matId) || 0;
+      const totalReturned = returnedByMatId.get(matId) || 0;
+      const issued = totalTaken - totalReturned;
+      const available = purchased - issued;
+      const unit = (mat.unit || mat.material_unit || '').trim() || 'Nos';
 
-    // 3. Calculate Available = Total Taken - Total Returned for every (site_id, material_id)
-    const rows = Array.from(siteMap.values())
-      .sort((a, b) => a.site_id - b.site_id)
-      .map((siteEntry) => {
-        let siteTakenTotal = 0;
-        let siteReturnedTotal = 0;
-        let siteAvailableTotal = 0;
-        const availableByMaterialId = {};
-        const breakdown = [];
-
-        siteEntry.materialsMap.forEach((m) => {
-          m.available = m.taken - m.returned;
-          availableByMaterialId[m.material_id] = m;
-          siteTakenTotal += m.taken;
-          siteReturnedTotal += m.returned;
-          siteAvailableTotal += m.available;
-          breakdown.push({ ...m });
-        });
-
-        // Sort modal breakdown cleanly following table column order
-        const orderIndex = new Map(displayColumnsMaterials.map((col, i) => [col.id, i]));
-        breakdown.sort((a, b) => {
-          const ia = orderIndex.has(a.material_id) ? orderIndex.get(a.material_id) : 9999;
-          const ib = orderIndex.has(b.material_id) ? orderIndex.get(b.material_id) : 9999;
-          return ia - ib;
-        });
-
-        grandTaken += siteTakenTotal;
-        grandReturned += siteReturnedTotal;
-        grandAvailable += siteAvailableTotal;
-
-        return {
-          site_id: siteEntry.site_id,
-          site_name: siteEntry.site_name,
-          party_name: siteEntry.party_name,
-          availableByMaterialId,
-          breakdown,
-          total_taken: siteTakenTotal,
-          total_returned: siteReturnedTotal,
-          total_available: siteAvailableTotal,
-        };
-      });
-
-    return {
-      siteStockRows: rows,
-      summaryTotals: {
-        sitesCount: rows.length,
-        grandTaken,
-        grandReturned,
-        grandAvailable,
-      },
-    };
-  }, [sites, takenItems, returnChallans, formatSiteName, displayColumnsMaterials]);
-
-  // Filter rows by search query
-  const filteredSiteRows = useMemo(() => {
-    if (!search.trim()) return siteStockRows;
-    const q = search.toLowerCase().trim();
-    return siteStockRows.filter((row) => {
-      const sName = (row.site_name || '').toLowerCase();
-      const pName = (row.party_name || '').toLowerCase();
-      const matMatch = row.breakdown.some(
-        (m) => (m.material_name || '').toLowerCase().includes(q) && (m.taken > 0 || m.returned > 0)
-      );
-      return sName.includes(q) || pName.includes(q) || matMatch;
+      return {
+        id: matId,
+        material_name: mat.material_name,
+        unit,
+        purchased,
+        issued,
+        available,
+      };
     });
-  }, [siteStockRows, search]);
+  }, [materials, stockRecords, takenItems, returnChallans]);
 
-  useEffect(() => {
-    setCurrentPage(1);
-  }, [search, pageSize]);
-
-  const totalPages = Math.max(1, Math.ceil(filteredSiteRows.length / pageSize));
-  const safeCurrentPage = Math.min(currentPage, totalPages);
-
-  const paginatedRows = useMemo(() => {
-    const start = (safeCurrentPage - 1) * pageSize;
-    return filteredSiteRows.slice(start, start + pageSize);
-  }, [filteredSiteRows, safeCurrentPage, pageSize]);
-
-  // Total Qty per material column across filtered sites (Available Quantity sum)
-  const totalAvailableByMaterialId = useMemo(() => {
-    const totals = {};
-    displayColumnsMaterials.forEach((col) => {
-      totals[col.id] = 0;
-    });
-    filteredSiteRows.forEach((row) => {
-      Object.entries(row.availableByMaterialId).forEach(([matId, info]) => {
-        totals[Number(matId)] = (totals[Number(matId)] || 0) + (Number(info.available) || 0);
-      });
-    });
-    return totals;
-  }, [displayColumnsMaterials, filteredSiteRows]);
+  const formattedDateRangeLabel = `${formatShortDate(appliedRange.from)} – ${formatShortDate(appliedRange.to)}`;
 
   return (
-    <div className="ps-management-container">
-      {/* Toast Notification */}
+    <div className="dash-page">
       <ToastNotification notification={notification} onClose={() => setNotification(null)} />
 
-      {/* SITE-WISE MATERIAL STOCK DASHBOARD */}
-      <section className="ps-table-section ps-single-table-section" aria-labelledby="dashboard-stock-heading">
-        <div className="ps-section-top-block">
-          {/* Header Row: Title + Compact Summary Pills + Refresh */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
-            <div className="ps-title-row">
-              <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#2563eb' }}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="7" height="7" />
-                  <rect x="14" y="3" width="7" height="7" />
-                  <rect x="14" y="14" width="7" height="7" />
-                  <rect x="3" y="14" width="7" height="7" />
-                </svg>
-              </div>
-              <h2 id="dashboard-stock-heading" className="ps-section-title">
-                Site-Wise Material Stock ({siteStockRows.length})
-              </h2>
+      {/* 1. TOP SUMMARY CARDS: PARTIES | SITES | VENDORS */}
+      <section aria-label="Company Summary Metrics">
+        <div className="dash-grid-3">
+          {/* Card 1: Parties */}
+          <div className="dash-stat-card" id="dashboard-card-parties">
+            <div className="dash-stat-meta">
+              <span className="dash-stat-label">Parties</span>
+              <span className="dash-stat-value">
+                {loadingBase ? '—' : formatNumber(summaryCounts.parties)}
+              </span>
+              <span className="dash-stat-sub">Total registered client parties</span>
             </div>
-
-            <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-              <span
-                style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  color: '#0369a1',
-                  background: '#f0f9ff',
-                  border: '1px solid #bae6fd',
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                }}
-              >
-                Taken: <strong>{summaryTotals.grandTaken}</strong>
-              </span>
-              <span
-                style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 600,
-                  color: '#b45309',
-                  background: '#fffbeb',
-                  border: '1px solid #fde68a',
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                }}
-              >
-                Returned: <strong>{summaryTotals.grandReturned}</strong>
-              </span>
-              <span
-                style={{
-                  fontSize: '0.78rem',
-                  fontWeight: 700,
-                  color: '#047857',
-                  background: '#ecfdf5',
-                  border: '1px solid #a7f3d0',
-                  borderRadius: 999,
-                  padding: '4px 10px',
-                }}
-              >
-                Available: <strong>{summaryTotals.grandAvailable}</strong>
-              </span>
-
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={fetchDashboardData}
-                disabled={loading}
-                id="refresh-dashboard-stock-btn"
-                style={{
-                  height: 33,
-                  padding: '0 12px',
-                  fontSize: '0.82rem',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  borderRadius: 8,
-                  border: '1px solid #cbd5e1',
-                  background: '#ffffff',
-                  color: '#334155',
-                  fontWeight: 600,
-                  cursor: loading ? 'not-allowed' : 'pointer',
-                }}
-                title="Refresh site-wise stock balances"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="23 4 23 10 17 10" />
-                  <polyline points="1 20 1 14 7 14" />
-                  <path d="M3.51 9a9 9 0 0 1 14.85-3.36L23 10M1 14l4.64 4.36A9 9 0 0 0 20.49 15" />
-                </svg>
-                <span>Refresh</span>
-              </button>
+            <div className="dash-stat-icon" style={{ background: '#eff6ff', color: '#2563eb' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                <circle cx="9" cy="7" r="4" />
+                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+              </svg>
             </div>
           </div>
 
-          <p className="ps-instruction-text">
-            Current available material balance across all sites (Total Taken Qty − Total Returned Qty). Click any site row to inspect Taken vs Returned breakdown.
-          </p>
-
-          {/* Search Bar */}
-          <div className="ps-toolbar-row">
-            <div className="ps-search-box-expanded">
-              <span className="um-search-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
+          {/* Card 2: Sites */}
+          <div className="dash-stat-card" id="dashboard-card-sites">
+            <div className="dash-stat-meta">
+              <span className="dash-stat-label">Sites</span>
+              <span className="dash-stat-value">
+                {loadingBase ? '—' : formatNumber(summaryCounts.sites)}
               </span>
-              <input
-                type="text"
-                className="um-search-input"
-                placeholder="Search Site Name (Issued To), Party, or Material..."
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                aria-label="Search Site-Wise Material Stock"
-                id="dashboard-stock-search-input"
-              />
-              {search && (
-                <button
-                  type="button"
-                  className="um-search-clear-btn"
-                  onClick={() => setSearch('')}
-                  title="Clear search"
-                  aria-label="Clear search"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              )}
+              <span className="dash-stat-sub">Total project sites</span>
+            </div>
+            <div className="dash-stat-icon" style={{ background: '#ecfdf5', color: '#059669' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                <circle cx="12" cy="10" r="3" />
+              </svg>
             </div>
           </div>
-        </div>
 
-        {/* Main Matrix Table Card */}
-        <div className="ps-fixed-table-card">
-          {loading ? (
-            <div className="um-loading-state">
-              <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
-              <span>Calculating site-wise material stock balances...</span>
+          {/* Card 3: Vendors */}
+          <div className="dash-stat-card" id="dashboard-card-vendors">
+            <div className="dash-stat-meta">
+              <span className="dash-stat-label">Vendors</span>
+              <span className="dash-stat-value">
+                {loadingBase ? '—' : formatNumber(summaryCounts.vendors)}
+              </span>
+              <span className="dash-stat-sub">Total supplier vendors</span>
             </div>
-          ) : filteredSiteRows.length === 0 ? (
-            <div className="um-empty-state">
-              <div className="um-empty-icon-wrap" style={{ background: '#eff6ff', color: '#2563eb' }}>
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                  <rect x="3" y="3" width="7" height="7" />
-                  <rect x="14" y="3" width="7" height="7" />
-                  <rect x="14" y="14" width="7" height="7" />
-                  <rect x="3" y="14" width="7" height="7" />
-                </svg>
-              </div>
-              <h3 className="um-empty-title">
-                {search ? 'No sites match your search' : 'No site material challans recorded yet'}
-              </h3>
-              <p className="um-empty-desc">
-                {search
-                  ? `No site stock balances matching "${search}".`
-                  : 'Create Taken and Return challans in the Challan page to view live site-wise material balances here.'}
-              </p>
+            <div className="dash-stat-icon" style={{ background: '#f5f3ff', color: '#7c3aed' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 9l1-5h16l1 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" />
+                <line x1="3" y1="9" x2="21" y2="9" />
+                <path d="M9 22V12h6v10" />
+              </svg>
             </div>
-          ) : (
-            <>
-              <div className="ps-table-scroll-container">
-                <table className="um-table" id="dashboard-site-stock-table" style={{ borderCollapse: 'separate', borderSpacing: 0 }}>
-                  <thead>
-                    <tr>
-                      <th
-                        style={{
-                          width: 56,
-                          minWidth: 56,
-                          textAlign: 'center',
-                          position: 'sticky',
-                          left: 0,
-                          zIndex: 20,
-                          background: '#f8fafc',
-                          borderRight: '1px solid #e2e8f0',
-                        }}
-                      >
-                        S.No
-                      </th>
-                      <th
-                        style={{
-                          minWidth: 200,
-                          position: 'sticky',
-                          left: 56,
-                          zIndex: 20,
-                          background: '#f8fafc',
-                          borderRight: '1px solid #cbd5e1',
-                        }}
-                      >
-                        Issued To
-                      </th>
-                      {displayColumnsMaterials.map((mat) => (
-                        <th
-                          key={mat.id}
-                          style={{
-                            minWidth: 74,
-                            textAlign: 'center',
-                            whiteSpace: 'nowrap',
-                            borderRight: '1px solid #e2e8f0',
-                          }}
-                        >
-                          {mat.material_name}
-                        </th>
-                      ))}
-                    </tr>
-                  </thead>
-
-                  <tbody>
-                    {paginatedRows.map((row, idx) => {
-                      const serialNo = (safeCurrentPage - 1) * pageSize + idx + 1;
-                      return (
-                        <tr
-                          key={row.site_id}
-                          className="ps-table-row"
-                          id={`dashboard-site-row-${row.site_id}`}
-                          onClick={() => setSelectedSiteRow(row)}
-                          style={{ cursor: 'pointer' }}
-                          title="Click to inspect Total Taken, Total Returned, and Available Qty breakdown"
-                        >
-                          {/* S.No */}
-                          <td
-                            style={{
-                              textAlign: 'center',
-                              color: '#64748b',
-                              fontWeight: 600,
-                              position: 'sticky',
-                              left: 0,
-                              zIndex: 5,
-                              background: '#ffffff',
-                              borderRight: '1px solid #e2e8f0',
-                            }}
-                          >
-                            {serialNo}
-                          </td>
-
-                          {/* Issued To (Site Name) */}
-                          <td
-                            style={{
-                              fontWeight: 600,
-                              color: '#0f172a',
-                              position: 'sticky',
-                              left: 56,
-                              zIndex: 5,
-                              background: '#ffffff',
-                              borderRight: '1px solid #cbd5e1',
-                              whiteSpace: 'nowrap',
-                            }}
-                          >
-                            {row.site_name}
-                          </td>
-
-                          {/* Dynamic Material Available Balances */}
-                          {displayColumnsMaterials.map((mat) => {
-                            const info = row.availableByMaterialId[mat.id];
-                            const hasActivity = Boolean(info?.hasActivity);
-                            const available = info ? info.available : 0;
-
-                            return (
-                              <td
-                                key={mat.id}
-                                title={
-                                  hasActivity
-                                    ? `${mat.material_name} — Taken: ${info.taken} | Returned: ${info.returned} | Available: ${available}`
-                                    : undefined
-                                }
-                                style={{
-                                  textAlign: 'center',
-                                  fontWeight: hasActivity ? (available > 0 ? 700 : 500) : 400,
-                                  color: hasActivity
-                                    ? available > 0
-                                      ? '#1e293b'
-                                      : available < 0
-                                        ? '#dc2626'
-                                        : '#64748b'
-                                    : '#cbd5e1',
-                                  fontFamily: 'monospace, var(--font-sans)',
-                                  borderRight: '1px solid #f1f5f9',
-                                }}
-                              >
-                                {hasActivity ? available : ''}
-                              </td>
-                            );
-                          })}
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-
-                  {/* Total Qty Footer Row */}
-                  <tfoot>
-                    <tr
-                      style={{
-                        position: 'sticky',
-                        bottom: 0,
-                        zIndex: 15,
-                        background: '#eff6ff',
-                      }}
-                    >
-                      <td
-                        style={{
-                          position: 'sticky',
-                          left: 0,
-                          zIndex: 25,
-                          background: '#eff6ff',
-                          borderTop: '2px solid #93c5fd',
-                          borderRight: '1px solid #bfdbfe',
-                          padding: '8px 10px',
-                        }}
-                      />
-                      <td
-                        style={{
-                          position: 'sticky',
-                          left: 56,
-                          zIndex: 25,
-                          background: '#eff6ff',
-                          borderTop: '2px solid #93c5fd',
-                          borderRight: '1px solid #93c5fd',
-                          padding: '8px 10px',
-                          fontWeight: 700,
-                          color: '#1e3a8a',
-                          fontSize: '0.84rem',
-                          whiteSpace: 'nowrap',
-                        }}
-                      >
-                        Total Qty
-                      </td>
-                      {displayColumnsMaterials.map((mat) => {
-                        const totalVal = totalAvailableByMaterialId[mat.id] || 0;
-                        return (
-                          <td
-                            key={mat.id}
-                            style={{
-                              textAlign: 'center',
-                              padding: '8px 10px',
-                              fontWeight: 800,
-                              color: totalVal > 0 ? '#047857' : '#94a3b8',
-                              fontFamily: 'monospace, var(--font-sans)',
-                              fontSize: '0.85rem',
-                              background: '#eff6ff',
-                              borderTop: '2px solid #93c5fd',
-                              borderRight: '1px solid #dbeafe',
-                            }}
-                          >
-                            {totalVal}
-                          </td>
-                        );
-                      })}
-                    </tr>
-                  </tfoot>
-                </table>
-              </div>
-
-              {/* Footer Pagination */}
-              <div
-                className="um-table-footer"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                }}
-              >
-                <span>
-                  Showing {(safeCurrentPage - 1) * pageSize + 1}–{Math.min(safeCurrentPage * pageSize, filteredSiteRows.length)} of{' '}
-                  <strong>{filteredSiteRows.length}</strong> site{filteredSiteRows.length === 1 ? '' : 's'}
-                </span>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.76rem' }}>
-                    Rows:
-                    <select
-                      value={pageSize}
-                      onChange={(e) => setPageSize(Number(e.target.value))}
-                      style={{
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        border: '1px solid #cbd5e1',
-                        background: '#ffffff',
-                        fontSize: '0.76rem',
-                        color: '#334155',
-                      }}
-                    >
-                      <option value={10}>10</option>
-                      <option value={25}>25</option>
-                      <option value={50}>50</option>
-                      <option value={100}>100</option>
-                    </select>
-                  </label>
-
-                  {totalPages > 1 && (
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                        disabled={safeCurrentPage <= 1}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          border: '1px solid #cbd5e1',
-                          background: '#ffffff',
-                          color: safeCurrentPage <= 1 ? '#94a3b8' : '#334155',
-                          cursor: safeCurrentPage <= 1 ? 'not-allowed' : 'pointer',
-                          fontSize: '0.76rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Prev
-                      </button>
-                      <span style={{ fontSize: '0.76rem', fontWeight: 600 }}>
-                        {safeCurrentPage} / {totalPages}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                        disabled={safeCurrentPage >= totalPages}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          border: '1px solid #cbd5e1',
-                          background: '#ffffff',
-                          color: safeCurrentPage >= totalPages ? '#94a3b8' : '#334155',
-                          cursor: safeCurrentPage >= totalPages ? 'not-allowed' : 'pointer',
-                          fontSize: '0.76rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Next
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
-            </>
-          )}
+          </div>
         </div>
       </section>
 
-      {/* ========================================== */}
-      {/* MODAL: SITE MATERIAL BALANCE BREAKDOWN     */}
-      {/* ========================================== */}
-      {selectedSiteRow && (
-        <div
-          className="um-modal-backdrop"
-          onClick={() => setSelectedSiteRow(null)}
-        >
-          <div
-            className="um-modal-dialog modal-challan"
-            style={{ maxWidth: '760px' }}
-            onClick={(e) => e.stopPropagation()}
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="site-stock-breakdown-title"
-          >
-            <div className="um-modal-header">
-              <div className="um-modal-header-info">
-                <div className="um-modal-header-icon" style={{ background: '#eff6ff', color: '#2563eb' }}>
-                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                    <circle cx="12" cy="10" r="3" />
-                  </svg>
-                </div>
-                <div>
-                  <h3 id="site-stock-breakdown-title" className="um-modal-title">
-                    {selectedSiteRow.site_name}
-                  </h3>
-                  <p className="um-modal-subtitle">
-                    {selectedSiteRow.party_name ? `Party: ${selectedSiteRow.party_name} — ` : ''}
-                    Site-wise Material Balance (Taken − Returned)
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                className="um-modal-close-btn"
-                onClick={() => setSelectedSiteRow(null)}
-                aria-label="Close dialog"
-              >
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
+      {/* 2. DATE RANGE FILTER BAR */}
+      <section aria-label="Date Range Filter">
+        <form className="dash-filter-bar" onSubmit={handleApplyDateFilter} noValidate>
+          <div className="dash-filter-fields">
+            <div className="dash-date-group">
+              <label className="dash-date-label" htmlFor="dashboard-from-date">
+                From Date
+              </label>
+              <input
+                id="dashboard-from-date"
+                type="date"
+                className="dash-date-input"
+                value={fromDateInput}
+                onChange={(e) => {
+                  setFromDateInput(e.target.value);
+                  if (dateError) setDateError('');
+                }}
+              />
             </div>
 
-            <div className="um-modal-body" style={{ padding: '18px 22px', gap: 14 }}>
-              <div className="quotation-items-container" style={{ margin: 0 }}>
-                <div className="quotation-items-header">
-                  <div className="quotation-items-title">
-                    <span>Material Balance Breakdown ({selectedSiteRow.breakdown.length})</span>
-                  </div>
-                </div>
-                <div className="quotation-items-table-wrap" style={{ maxHeight: '360px' }}>
-                  <table className="quotation-items-table" style={{ minWidth: '100%' }}>
-                    <thead>
-                      <tr>
-                        <th style={{ width: 52, textAlign: 'center' }}>S.No</th>
-                        <th>Material Name</th>
-                        <th style={{ width: 130, textAlign: 'center' }}>Total Taken Qty</th>
-                        <th style={{ width: 140, textAlign: 'center' }}>Total Returned Qty</th>
-                        <th style={{ width: 130, textAlign: 'center' }}>Available Qty</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {selectedSiteRow.breakdown.map((m, idx) => (
-                        <tr key={m.material_id}>
-                          <td style={{ textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                          <td style={{ fontWeight: 600 }}>{m.material_name}</td>
-                          <td style={{ textAlign: 'center', fontWeight: 600, color: '#0369a1' }}>{m.taken}</td>
-                          <td style={{ textAlign: 'center', fontWeight: 600, color: '#b45309' }}>{m.returned}</td>
-                          <td
-                            style={{
-                              textAlign: 'center',
-                              fontWeight: 800,
-                              color: m.available > 0 ? '#047857' : m.available < 0 ? '#dc2626' : '#64748b',
-                            }}
-                          >
-                            {m.available}
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                    <tfoot>
-                      <tr style={{ background: '#f8fafc', fontWeight: 700, borderTop: '2px solid #e2e8f0' }}>
-                        <td colSpan={2} style={{ textAlign: 'right', padding: '8px 14px', color: '#475569' }}>
-                          Total:
-                        </td>
-                        <td style={{ textAlign: 'center', padding: '8px 10px', color: '#0369a1', fontFamily: 'monospace' }}>
-                          {selectedSiteRow.total_taken}
-                        </td>
-                        <td style={{ textAlign: 'center', padding: '8px 10px', color: '#b45309', fontFamily: 'monospace' }}>
-                          {selectedSiteRow.total_returned}
-                        </td>
-                        <td style={{ textAlign: 'center', padding: '8px 10px', color: '#047857', fontFamily: 'monospace', fontSize: '0.95rem' }}>
-                          {selectedSiteRow.total_available}
-                        </td>
-                      </tr>
-                    </tfoot>
-                  </table>
-                </div>
-              </div>
+            <div className="dash-date-group">
+              <label className="dash-date-label" htmlFor="dashboard-to-date">
+                To Date
+              </label>
+              <input
+                id="dashboard-to-date"
+                type="date"
+                className="dash-date-input"
+                value={toDateInput}
+                onChange={(e) => {
+                  setToDateInput(e.target.value);
+                  if (dateError) setDateError('');
+                }}
+              />
             </div>
 
-            <div className="um-modal-footer">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => setSelectedSiteRow(null)}
-              >
-                Close
-              </button>
+            <button
+              type="submit"
+              id="dashboard-apply-date-btn"
+              className="dash-apply-btn"
+              disabled={loadingRange}
+            >
+              {loadingRange ? (
+                <>
+                  <span className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                  <span>Applying...</span>
+                </>
+              ) : (
+                <span>Apply</span>
+              )}
+            </button>
+          </div>
+
+          {dateError ? (
+            <span style={{ fontSize: '0.82rem', fontWeight: 600, color: '#dc2626' }}>
+              {dateError}
+            </span>
+          ) : (
+            <span style={{ fontSize: '0.8rem', color: '#64748b', fontWeight: 500 }}>
+              Showing metrics for <strong style={{ color: '#334155' }}>{formattedDateRangeLabel}</strong>
+            </span>
+          )}
+        </form>
+      </section>
+
+      {/* 3. DATE-FILTERED METRICS: CHALLANS COUNT | PAYMENTS RECEIVED */}
+      <section aria-label="Challans and Payments Summary">
+        <div className="dash-grid-2">
+          {/* Challans Count Card */}
+          <div className="dash-stat-card" id="dashboard-card-challans">
+            <div className="dash-stat-meta">
+              <span className="dash-stat-label">Challans</span>
+              <span className="dash-stat-value">
+                {loadingRange ? '—' : formatNumber(challansCount)}
+              </span>
+              <span className="dash-stat-sub">
+                <span>Period:</span>
+                <strong style={{ color: '#334155' }}>{formattedDateRangeLabel}</strong>
+              </span>
+            </div>
+            <div className="dash-stat-icon" style={{ background: '#fffbeb', color: '#d97706' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+                <path d="M9 14l2 2 4-4" />
+              </svg>
+            </div>
+          </div>
+
+          {/* Payments Received Card */}
+          <div className="dash-stat-card" id="dashboard-card-payments">
+            <div className="dash-stat-meta">
+              <span className="dash-stat-label">Payments Received</span>
+              <span className="dash-stat-value" style={{ color: '#047857' }}>
+                {loadingRange ? '—' : formatCurrency(paymentsReceivedTotal)}
+              </span>
+              <span className="dash-stat-sub">
+                <span>Period:</span>
+                <strong style={{ color: '#334155' }}>{formattedDateRangeLabel}</strong>
+              </span>
+            </div>
+            <div className="dash-stat-icon" style={{ background: '#ecfdf5', color: '#047857' }}>
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M6 3h12" />
+                <path d="M6 8h12" />
+                <path d="m6 13 8.5 8" />
+                <path d="M6 13h3" />
+                <path d="M9 13c6.667 0 6.667-10 0-10" />
+              </svg>
             </div>
           </div>
         </div>
-      )}
+      </section>
+
+      {/* 4. MATERIAL STOCK OVERVIEW */}
+      <section aria-labelledby="material-stock-overview-heading">
+        <div className="dash-section-header">
+          <div className="dash-section-title-wrap">
+            <div
+              className="ps-icon-badge"
+              style={{ background: '#eff6ff', color: '#2563eb' }}
+            >
+              <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                <path d="m3.3 7 8.7 5 8.7-5" />
+                <path d="M12 22V12" />
+              </svg>
+            </div>
+            <h2 id="material-stock-overview-heading" className="dash-section-title">
+              Material Stock Overview
+            </h2>
+          </div>
+
+          <span
+            style={{
+              fontSize: '0.78rem',
+              fontWeight: 600,
+              color: '#475569',
+              background: '#f1f5f9',
+              padding: '4px 10px',
+              borderRadius: 999,
+            }}
+          >
+            {loadingBase ? 'Loading...' : `${materialStockCards.length} Material${materialStockCards.length === 1 ? '' : 's'}`}
+          </span>
+        </div>
+
+        {loadingBase ? (
+          <div
+            className="dash-stat-card"
+            style={{ justifyContent: 'center', minHeight: 160 }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, color: '#64748b', fontWeight: 500 }}>
+              <div className="spinner spinner-primary" style={{ width: 22, height: 22 }} />
+              <span>Loading material stock overview...</span>
+            </div>
+          </div>
+        ) : materialStockCards.length === 0 ? (
+          <div
+            className="dash-stat-card"
+            style={{ justifyContent: 'center', minHeight: 160, textAlign: 'center' }}
+          >
+            <div style={{ color: '#64748b', fontSize: '0.9rem' }}>
+              No materials found for your company. Add materials to view live stock balances.
+            </div>
+          </div>
+        ) : (
+          <div className="dash-materials-grid">
+            {materialStockCards.map((mat) => (
+              <div key={mat.id} className="dash-material-card" id={`dashboard-material-card-${mat.id}`}>
+                <div className="dash-material-head">
+                  <div className="dash-material-icon" aria-hidden="true">
+                    <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                      <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
+                      <path d="m3.3 7 8.7 5 8.7-5" />
+                      <path d="M12 22V12" />
+                    </svg>
+                  </div>
+                  <h3 className="dash-material-name">{mat.material_name}</h3>
+                </div>
+
+                <div className="dash-material-metrics">
+                  <div className="dash-metric-row">
+                    <span className="dash-metric-label">Purchased</span>
+                    <span className="dash-metric-val" style={{ color: '#1d4ed8' }}>
+                      {formatNumber(mat.purchased)} {mat.unit}
+                    </span>
+                  </div>
+
+                  <div className="dash-metric-row">
+                    <span className="dash-metric-label">Issued</span>
+                    <span className="dash-metric-val" style={{ color: '#b45309' }}>
+                      {formatNumber(mat.issued)} {mat.unit}
+                    </span>
+                  </div>
+
+                  <div
+                    className="dash-metric-row"
+                    style={{
+                      background:
+                        mat.available > 0
+                          ? '#ecfdf5'
+                          : mat.available < 0
+                            ? '#fff1f2'
+                            : '#f8fafc',
+                    }}
+                  >
+                    <span
+                      className="dash-metric-label"
+                      style={{
+                        color:
+                          mat.available > 0
+                            ? '#065f46'
+                            : mat.available < 0
+                              ? '#9f1239'
+                              : '#475569',
+                      }}
+                    >
+                      Available
+                    </span>
+                    <span
+                      className="dash-metric-val"
+                      style={{
+                        color:
+                          mat.available > 0
+                            ? '#047857'
+                            : mat.available < 0
+                              ? '#dc2626'
+                              : '#475569',
+                      }}
+                    >
+                      {formatNumber(mat.available)} {mat.unit}
+                    </span>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 }

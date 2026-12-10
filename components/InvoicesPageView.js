@@ -10,7 +10,18 @@ import {
   formatDisplayDate,
   formatInvoiceNo,
   getTodayYmd,
+  toYmdDate,
 } from '@/lib/invoices';
+import { formatFullAddress } from '@/lib/address';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
+
+const getBillingPeriodDays = (fromDate, toDate) => {
+  const fromYmd = toYmdDate(fromDate);
+  const toYmd = toYmdDate(toDate);
+  if (!fromYmd || !toYmd || toYmd < fromYmd) return null;
+  return diffDays(fromYmd, toYmd) + 1;
+};
 
 const sanitizeDecimal = (val) => {
   if (val === undefined || val === null) return '';
@@ -38,12 +49,15 @@ const formatCurrency = (val) => {
 };
 
 export default function InvoicesPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: INVOICES LIST & COMPANY
   // ==========================================
   const [invoices, setInvoices] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [companyInfo, setCompanyInfo] = useState(null);
 
   // ==========================================
@@ -484,6 +498,7 @@ export default function InvoicesPageView() {
   // MODAL OPENERS: CREATE, EDIT, VIEW, DELETE
   // ==========================================
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     const today = getTodayYmd();
     setForm({
       id: null,
@@ -506,6 +521,7 @@ export default function InvoicesPageView() {
   };
 
   const handleOpenEdit = async (inv) => {
+    if (!canEdit) return;
     try {
       setEditLoading(true);
       setFormErrors({});
@@ -586,6 +602,7 @@ export default function InvoicesPageView() {
   };
 
   const handleOpenDelete = (inv) => {
+    if (!canDelete) return;
     setActiveInvoice(inv);
     setIsDeleteOpen(true);
   };
@@ -758,6 +775,17 @@ export default function InvoicesPageView() {
     });
   }, [invoices, search]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredInvoices.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedInvoices = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredInvoices.slice(start, start + pageSize);
+  }, [filteredInvoices, safeCurrentPage, pageSize]);
+
   return (
     <div className="ps-management-container">
       {/* Toast Notification */}
@@ -767,24 +795,46 @@ export default function InvoicesPageView() {
       {/* INVOICES LISTING SECTION                   */}
       {/* ========================================== */}
       <section className="ps-table-section no-print">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-title-icon">
-              <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z" />
-                <line x1="8" y1="8" x2="16" y2="8" />
-                <line x1="8" y1="12" x2="16" y2="12" />
-                <line x1="8" y1="16" x2="12" y2="16" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M4 2v20l2-1 2 1 2-1 2 1 2-1 2 1 2-1 2 1V2l-2 1-2-1-2 1-2-1-2 1-2-1-2 1z" />
+                    <line x1="8" y1="8" x2="16" y2="8" />
+                    <line x1="8" y1="12" x2="16" y2="12" />
+                    <line x1="8" y1="16" x2="12" y2="16" />
+                  </svg>
+                </div>
+                <h2 className="ps-section-title">
+                  <span>Invoices</span>
+                  <span className="saas-count-pill">{invoices.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Generate rental tax invoices automatically from site-wise Taken &amp; Return challans, customize billing rates &amp; GST, and export A4 PDFs.
+              </p>
             </div>
-            <h2 className="ps-section-title">Invoices ({invoices.length})</h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreate}
+                id="create-invoice-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Invoice</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Generate rental tax invoices automatically from site-wise Taken &amp; Return challans, customize billing rates &amp; GST, and export A4 PDFs.
-          </p>
-
-          <div className="ps-toolbar-row">
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -818,21 +868,22 @@ export default function InvoicesPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreate}
-              id="create-invoice-btn"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Invoice</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
         {/* Table Card */}
-        <div className="ps-fixed-table-card" style={{ height: 'auto', minHeight: '380px' }}>
+        <div className="ps-fixed-table-card">
           {loading ? (
             <div className="um-loading-state">
               <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
@@ -855,7 +906,7 @@ export default function InvoicesPageView() {
                   ? `No invoice records found matching "${search}".`
                   : 'Create your first tax invoice by clicking "Create Invoice" above. Rental days and quantities will be calculated automatically from site challans.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreate}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -866,138 +917,290 @@ export default function InvoicesPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="invoices-data-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 115 }}>Invoice No</th>
-                    <th style={{ width: 120 }}>Invoice Date</th>
-                    <th style={{ width: 200 }}>Billing Period</th>
-                    <th>Party &amp; Site</th>
-                    <th style={{ textAlign: 'right', width: 130 }}>Taxable</th>
-                    <th style={{ textAlign: 'right', width: 130 }}>GST</th>
-                    <th style={{ textAlign: 'right', width: 140 }}>Invoice Total</th>
-                    <th style={{ textAlign: 'right', width: 165 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredInvoices.map((inv) => (
-                    <tr key={inv.id} className="ps-table-row">
-                      <td>
+            <>
+              {/* Desktop Table */}
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="invoices-data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 115 }}>Invoice No</th>
+                        <th style={{ width: 120 }}>Invoice Date</th>
+                        <th style={{ width: 200 }}>Billing Period</th>
+                        <th>Party &amp; Site</th>
+                        <th style={{ textAlign: 'right', width: 130 }}>Taxable</th>
+                        <th style={{ textAlign: 'right', width: 130 }}>GST</th>
+                        <th style={{ textAlign: 'right', width: 140 }}>Invoice Total</th>
+                        <th style={{ textAlign: 'right', width: 165 }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedInvoices.map((inv) => (
+                        <tr key={inv.id} className="ps-table-row">
+                          <td>
+                            <button
+                              type="button"
+                              onClick={() => handleOpenView(inv)}
+                              className="quotation-number-badge"
+                              style={{ cursor: 'pointer' }}
+                              title="Click to view / print Tax Invoice"
+                            >
+                              {inv.invoice_no || formatInvoiceNo(inv.id)}
+                            </button>
+                          </td>
+                          <td>
+                            <span className="ps-info-text">{formatDisplayDate(inv.invoice_date)}</span>
+                          </td>
+                          <td>
+                            <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
+                              <span className="ps-info-text" style={{ fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
+                                {formatDisplayDate(inv.from_date)} → {formatDisplayDate(inv.to_date)}
+                              </span>
+                              {(() => {
+                                const totalDays = getBillingPeriodDays(inv.from_date, inv.to_date);
+                                return totalDays !== null ? (
+                                  <span
+                                    className="ps-tag tag-unregistered"
+                                    style={{ fontSize: '0.72rem', fontWeight: 600, fontFamily: 'monospace, var(--font-sans)' }}
+                                  >
+                                    [ {totalDays} Days ]
+                                  </span>
+                                ) : null;
+                              })()}
+                            </div>
+                          </td>
+                          <td>
+                            <div className="ps-name-cell">
+                              <span className="ps-party-name" style={{ fontWeight: 600 }}>
+                                {inv.party_name}
+                              </span>
+                              <span
+                                className="ps-tag tag-unregistered"
+                                style={{
+                                  alignSelf: 'flex-start',
+                                  fontSize: '0.74rem',
+                                  maxWidth: 320,
+                                  whiteSpace: 'normal',
+                                  textAlign: 'left',
+                                  lineHeight: 1.35,
+                                }}
+                              >
+                                {formatFullAddress(inv) || `Site #${inv.site_id}`} ({inv.items_count} item{inv.items_count === 1 ? '' : 's'})
+                              </span>
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
+                            {formatCurrency(inv.taxable_amount)}
+                          </td>
+                          <td style={{ textAlign: 'right', fontSize: '0.84rem' }}>
+                            <div style={{ fontWeight: 600, fontFamily: 'monospace' }}>
+                              {formatCurrency(inv.total_gst_value)}
+                            </div>
+                            <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
+                              @{inv.gst_value}%
+                            </div>
+                          </td>
+                          <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#0f172a' }}>
+                            {formatCurrency(inv.invoice_total)}
+                          </td>
+                          <td>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn view-btn"
+                                title="View / Print Tax Invoice"
+                                onClick={() => handleOpenView(inv)}
+                                aria-label={`View Invoice ${inv.invoice_no}`}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </svg>
+                              </button>
+
+                              <button
+                                type="button"
+                                className="um-action-btn pdf-btn"
+                                title="Download A4 PDF"
+                                onClick={() => handleDownloadPdf(inv)}
+                                disabled={downloadingId === inv.id}
+                                aria-label={`Download PDF Invoice ${inv.invoice_no}`}
+                              >
+                                {downloadingId === inv.id ? (
+                                  <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                                ) : (
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                  </svg>
+                                )}
+                              </button>
+
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title="Edit Invoice"
+                                  onClick={() => handleOpenEdit(inv)}
+                                  aria-label={`Edit Invoice ${inv.invoice_no}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title="Delete Invoice"
+                                  onClick={() => handleOpenDelete(inv)}
+                                  aria-label={`Delete Invoice ${inv.invoice_no}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    <line x1="10" y1="11" x2="10" y2="17" />
+                                    <line x1="14" y1="11" x2="14" y2="17" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedInvoices.map((inv) => {
+                  const totalDays = getBillingPeriodDays(inv.from_date, inv.to_date);
+                  const invLabel = inv.invoice_no || formatInvoiceNo(inv.id);
+                  const siteText = formatFullAddress(inv) || `Site #${inv.site_id}`;
+                  return (
+                    <div key={`mobile-invoice-${inv.id}`} className="saas-mobile-card">
+                      <div className="saas-mobile-card-top">
                         <button
                           type="button"
                           onClick={() => handleOpenView(inv)}
-                          className="quotation-number-badge"
+                          className="saas-mobile-id-badge"
                           style={{ cursor: 'pointer' }}
-                          title="Click to view / print Tax Invoice"
                         >
-                          {inv.invoice_no || formatInvoiceNo(inv.id)}
+                          # {invLabel}
                         </button>
-                      </td>
-                      <td>
-                        <span className="ps-info-text">{formatDisplayDate(inv.invoice_date)}</span>
-                      </td>
-                      <td>
-                        <span className="ps-info-text" style={{ fontSize: '0.82rem' }}>
-                          {formatDisplayDate(inv.from_date)} → {formatDisplayDate(inv.to_date)}
-                        </span>
-                      </td>
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name" style={{ fontWeight: 600 }}>
-                            {inv.party_name}
-                          </span>
-                          <span className="ps-tag tag-unregistered" style={{ alignSelf: 'flex-start', fontSize: '0.74rem' }}>
-                            {inv.site_display || `Site #${inv.site_id}`} ({inv.items_count} item{inv.items_count === 1 ? '' : 's'})
-                          </span>
-                        </div>
-                      </td>
-                      <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 600 }}>
-                        {formatCurrency(inv.taxable_amount)}
-                      </td>
-                      <td style={{ textAlign: 'right', fontSize: '0.84rem' }}>
-                        <div style={{ fontWeight: 600, fontFamily: 'monospace' }}>
-                          {formatCurrency(inv.total_gst_value)}
-                        </div>
-                        <div style={{ fontSize: '0.73rem', color: '#64748b' }}>
-                          @{inv.gst_value}%
-                        </div>
-                      </td>
-                      <td style={{ textAlign: 'right', fontFamily: 'monospace', fontWeight: 700, color: '#0f172a' }}>
-                        {formatCurrency(inv.invoice_total)}
-                      </td>
-                      <td>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                          {/* View / Print */}
+
+                        <div className="saas-mobile-card-actions">
                           <button
                             type="button"
-                            className="um-action-btn pdf-btn"
+                            className="um-action-btn view-btn"
                             title="View / Print Tax Invoice"
                             onClick={() => handleOpenView(inv)}
-                            aria-label={`View Invoice ${inv.invoice_no}`}
+                            aria-label={`View Invoice ${invLabel}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                               <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                               <circle cx="12" cy="12" r="3" />
                             </svg>
                           </button>
-
-                          {/* Download PDF */}
                           <button
                             type="button"
                             className="um-action-btn pdf-btn"
                             title="Download A4 PDF"
                             onClick={() => handleDownloadPdf(inv)}
                             disabled={downloadingId === inv.id}
-                            aria-label={`Download PDF Invoice ${inv.invoice_no}`}
+                            aria-label={`Download PDF Invoice ${invLabel}`}
                           >
                             {downloadingId === inv.id ? (
-                              <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                              <div className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} />
                             ) : (
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                 <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
                                 <polyline points="7 10 12 15 17 10" />
                                 <line x1="12" y1="15" x2="12" y2="3" />
                               </svg>
                             )}
                           </button>
-
-                          {/* Edit */}
-                          <button
-                            type="button"
-                            className="um-action-btn edit-btn"
-                            title="Edit Invoice"
-                            onClick={() => handleOpenEdit(inv)}
-                            aria-label={`Edit Invoice ${inv.invoice_no}`}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                            </svg>
-                          </button>
-
-                          {/* Delete */}
-                          <button
-                            type="button"
-                            className="um-action-btn delete-btn"
-                            title="Delete Invoice"
-                            onClick={() => handleOpenDelete(inv)}
-                            aria-label={`Delete Invoice ${inv.invoice_no}`}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <polyline points="3 6 5 6 21 6" />
-                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                              <line x1="10" y1="11" x2="10" y2="17" />
-                              <line x1="14" y1="11" x2="14" y2="17" />
-                            </svg>
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="um-action-btn edit-btn"
+                              title="Edit Invoice"
+                              onClick={() => handleOpenEdit(inv)}
+                              aria-label={`Edit Invoice ${invLabel}`}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                              </svg>
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="um-action-btn delete-btn"
+                              title="Delete Invoice"
+                              onClick={() => handleOpenDelete(inv)}
+                              aria-label={`Delete Invoice ${invLabel}`}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <polyline points="3 6 5 6 21 6" />
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                              </svg>
+                            </button>
+                          )}
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </div>
+
+                      <div className="saas-mobile-card-lines">
+                        <div className="saas-mobile-card-line" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ fontWeight: 700, color: '#0f172a' }}>{inv.party_name}</span>
+                          <span className="saas-inline-pill">
+                            {inv.items_count} item{inv.items_count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+
+                        <div className="saas-mobile-card-line">
+                          <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                            <circle cx="12" cy="10" r="3" />
+                          </svg>
+                          <span>{siteText}</span>
+                        </div>
+
+                        <div className="saas-mobile-card-line" style={{ fontSize: '0.78rem', color: '#475569' }}>
+                          <span>
+                            {formatDisplayDate(inv.from_date)} → {formatDisplayDate(inv.to_date)}
+                            {totalDays !== null ? ` [ ${totalDays} Days ]` : ''}
+                          </span>
+                        </div>
+
+                        <div className="saas-mobile-card-footer">
+                          <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                            {formatDisplayDate(inv.invoice_date)} · GST @{inv.gst_value}%
+                          </span>
+                          <span className="saas-mobile-amount">{formatCurrency(inv.invoice_total)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <TablePaginationBar
+                totalItems={filteredInvoices.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="entries"
+              />
+            </>
           )}
         </div>
       </section>
@@ -1324,7 +1527,7 @@ export default function InvoicesPageView() {
                                 >
                                   <div>{s.site_address1 || `Site #${s.id}`}</div>
                                   <div style={{ fontSize: '0.75rem', color: '#64748b' }}>
-                                    {[s.place, s.state, s.bill_type].filter(Boolean).join(' • ')}
+                                    {[s.place, s.state].filter(Boolean).join(' • ')}
                                   </div>
                                 </div>
                               );

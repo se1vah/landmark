@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/materials/[id]
@@ -65,6 +67,9 @@ export async function PUT(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
@@ -170,10 +175,20 @@ export async function PUT(request, { params }) {
       );
     }
 
-    await query(
-      `UPDATE \`material\` SET material_name = ?, per_day_rate = ?, per_month_rate = ? WHERE id = ? AND company_id = ?`,
-      [materialName, perDayRate, perMonthRate, materialId, companyId]
-    );
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `UPDATE \`material\` SET material_name = ?, per_day_rate = ?, per_month_rate = ? WHERE id = ? AND company_id = ?`,
+        [materialName, perDayRate, perMonthRate, materialId, companyId]
+      );
+
+      await logAuditTrail({
+        tableName: 'material',
+        rowId: materialId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     const [updatedMaterial] = await query(
       `SELECT id, material_name, per_day_rate, per_month_rate, company_id FROM \`material\` WHERE id = ? AND company_id = ? LIMIT 1`,
@@ -214,6 +229,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { id } = await params;
     const materialId = Number(id);
@@ -238,10 +256,20 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    await query(
-      `DELETE FROM \`material\` WHERE id = ? AND company_id = ?`,
-      [materialId, companyId]
-    );
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `DELETE FROM \`material\` WHERE id = ? AND company_id = ?`,
+        [materialId, companyId]
+      );
+
+      await logAuditTrail({
+        tableName: 'material',
+        rowId: materialId,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     return NextResponse.json({
       success: true,

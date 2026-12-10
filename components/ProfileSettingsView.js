@@ -24,6 +24,7 @@ export default function ProfileSettingsView({
     if (initialUserType === 'staff' && initialData) {
       return {
         id: initialData.id || initialUserId,
+        company_id: initialData.company_id || null,
         name: initialData.name || '',
         contact: initialData.contact || '',
         email: initialData.email || '',
@@ -34,12 +35,38 @@ export default function ProfileSettingsView({
     }
     return {
       id: initialUserId,
+      company_id: null,
       name: '',
       contact: '',
       email: '',
       role_type_name: '',
       status: 'Active',
       company_name: '',
+    };
+  });
+
+  const [staffCompanyBanking, setStaffCompanyBanking] = useState(() => {
+    if (initialUserType === 'staff' && initialData) {
+      return {
+        company_id: initialData.company_id || null,
+        company_name: initialData.company_name || '',
+        name_of_the_bank: initialData.name_of_the_bank || '',
+        account_name: initialData.account_name || '',
+        account_no: initialData.account_no || '',
+        ifc_code: initialData.ifc_code || '',
+        qr_code: initialData.qr_code || '',
+        authorized_signature: initialData.authorized_signature || '',
+      };
+    }
+    return {
+      company_id: null,
+      company_name: '',
+      name_of_the_bank: '',
+      account_name: '',
+      account_no: '',
+      ifc_code: '',
+      qr_code: '',
+      authorized_signature: '',
     };
   });
 
@@ -58,6 +85,7 @@ export default function ProfileSettingsView({
   const [companyForm, setCompanyForm] = useState(() => {
     if (initialUserType === 'company' && initialData) {
       return {
+        id: initialData.id || null,
         company_name: initialData.company_name || '',
         company_logo: initialData.company_logo || '',
         phone: initialData.phone || '',
@@ -70,11 +98,18 @@ export default function ProfileSettingsView({
         district: initialData.district || '',
         state: initialData.state || '',
         pincode: initialData.pincode || '',
+        name_of_the_bank: initialData.name_of_the_bank || '',
+        account_name: initialData.account_name || '',
+        account_no: initialData.account_no || '',
+        ifc_code: initialData.ifc_code || '',
+        qr_code: initialData.qr_code || '',
+        authorized_signature: initialData.authorized_signature || '',
         password: '',
         confirmPassword: '',
       };
     }
     return {
+      id: null,
       company_name: '',
       company_logo: '',
       phone: '',
@@ -87,6 +122,12 @@ export default function ProfileSettingsView({
       district: '',
       state: '',
       pincode: '',
+      name_of_the_bank: '',
+      account_name: '',
+      account_no: '',
+      ifc_code: '',
+      qr_code: '',
+      authorized_signature: '',
       password: '',
       confirmPassword: '',
     };
@@ -95,6 +136,7 @@ export default function ProfileSettingsView({
   const [lastSavedData, setLastSavedData] = useState(() => {
     if (initialUserType === 'company' && initialData) {
       return {
+        id: initialData.id || null,
         company_name: initialData.company_name || '',
         company_logo: initialData.company_logo || '',
         phone: initialData.phone || '',
@@ -107,6 +149,12 @@ export default function ProfileSettingsView({
         district: initialData.district || '',
         state: initialData.state || '',
         pincode: initialData.pincode || '',
+        name_of_the_bank: initialData.name_of_the_bank || '',
+        account_name: initialData.account_name || '',
+        account_no: initialData.account_no || '',
+        ifc_code: initialData.ifc_code || '',
+        qr_code: initialData.qr_code || '',
+        authorized_signature: initialData.authorized_signature || '',
         password: '',
         confirmPassword: '',
       };
@@ -158,6 +206,9 @@ export default function ProfileSettingsView({
         const resolvedType = authData.type === 'staff' ? 'staff' : 'company';
         if (isMounted) setUserType(resolvedType);
 
+        const resolvedCompanyId =
+          authData.company?.id || initialData?.company_id || initialData?.id || '';
+
         if (resolvedType === 'staff') {
           // Requirement 1: Fetch user details using the Users API
           const targetUserId = authData.user?.id || initialUserId || 'me';
@@ -168,6 +219,7 @@ export default function ProfileSettingsView({
             if (userResData.success && userResData.user) {
               setUserData({
                 id: userResData.user.id,
+                company_id: resolvedCompanyId || userResData.user.company_id || null,
                 name: userResData.user.name || '',
                 contact: userResData.user.contact || '',
                 email: userResData.user.email || '',
@@ -179,6 +231,7 @@ export default function ProfileSettingsView({
               // Fallback to auth data if single lookup had issue
               setUserData({
                 id: authData.user.id,
+                company_id: resolvedCompanyId || null,
                 name: authData.user.name || '',
                 contact: authData.user.contact || '',
                 email: authData.user.email || '',
@@ -188,15 +241,37 @@ export default function ProfileSettingsView({
               });
             }
           }
+
+          if (resolvedCompanyId) {
+            const compRes = await fetch(`/api/company?id=${encodeURIComponent(resolvedCompanyId)}`);
+            const compData = await compRes.json();
+            if (isMounted && compData.success && compData.company) {
+              const comp = compData.company;
+              setStaffCompanyBanking({
+                company_id: comp.id || resolvedCompanyId,
+                company_name: comp.company_name || authData.company?.company_name || '',
+                name_of_the_bank: comp.name_of_the_bank || '',
+                account_name: comp.account_name || '',
+                account_no: comp.account_no || '',
+                ifc_code: comp.ifc_code || '',
+                qr_code: comp.qr_code || '',
+                authorized_signature: comp.authorized_signature || '',
+              });
+            }
+          }
         } else {
-          // Requirement 2: Fetch company details using the Company API
-          const compRes = await fetch('/api/company');
+          // Requirement 2: Fetch company details (including banking & signature) using the Company ID
+          const companyApiUrl = resolvedCompanyId
+            ? `/api/company?id=${encodeURIComponent(resolvedCompanyId)}`
+            : '/api/company';
+          const compRes = await fetch(companyApiUrl);
           const compData = await compRes.json();
 
           if (isMounted) {
             if (compData.success && compData.company) {
               const comp = compData.company;
               const formattedComp = {
+                id: comp.id || resolvedCompanyId || null,
                 company_name: comp.company_name || '',
                 company_logo: comp.company_logo || '',
                 phone: comp.phone || '',
@@ -209,6 +284,12 @@ export default function ProfileSettingsView({
                 district: comp.district || '',
                 state: comp.state || '',
                 pincode: comp.pincode || '',
+                name_of_the_bank: comp.name_of_the_bank || '',
+                account_name: comp.account_name || '',
+                account_no: comp.account_no || '',
+                ifc_code: comp.ifc_code || '',
+                qr_code: comp.qr_code || '',
+                authorized_signature: comp.authorized_signature || '',
                 password: '',
                 confirmPassword: '',
               };
@@ -302,7 +383,7 @@ export default function ProfileSettingsView({
   // =========================================================================
   const handleCompanyChange = (e) => {
     let { name, value } = e.target;
-    if (name === 'gstin' || name === 'pan_number') {
+    if (name === 'gstin' || name === 'pan_number' || name === 'ifc_code') {
       value = value.toUpperCase();
     }
     setCompanyForm((prev) => ({ ...prev, [name]: value }));
@@ -414,6 +495,43 @@ export default function ProfileSettingsView({
       }
     }
 
+    // Banking details validation (validated when any banking field is provided)
+    const bankName = (companyForm.name_of_the_bank || '').trim();
+    const accountName = (companyForm.account_name || '').trim();
+    const accountNo = (companyForm.account_no || '').trim();
+    const ifscCode = (companyForm.ifc_code || '').trim().toUpperCase();
+    const hasAnyBankField = Boolean(bankName || accountName || accountNo || ifscCode);
+
+    if (hasAnyBankField) {
+      if (!bankName) {
+        errors.name_of_the_bank = 'Bank name is required.';
+      } else if (bankName.length > 150) {
+        errors.name_of_the_bank = 'Bank name cannot exceed 150 characters.';
+      }
+
+      if (!accountName) {
+        errors.account_name = 'Account name is required.';
+      } else if (accountName.length > 255) {
+        errors.account_name = 'Account Name cannot exceed 255 characters.';
+      }
+
+      if (!accountNo) {
+        errors.account_no = 'Account number is required.';
+      } else if (accountNo.length > 50) {
+        errors.account_no = 'Account Number cannot exceed 50 characters.';
+      } else if (!/^[A-Za-z0-9-]+$/.test(accountNo)) {
+        errors.account_no = 'Account Number can only contain letters, numbers, and hyphens.';
+      }
+
+      if (!ifscCode) {
+        errors.ifc_code = 'IFSC code is required.';
+      } else if (ifscCode.length > 20) {
+        errors.ifc_code = 'IFSC Code cannot exceed 20 characters.';
+      } else if (!/^[A-Z0-9]+$/.test(ifscCode)) {
+        errors.ifc_code = 'IFSC Code can only contain alphanumeric characters.';
+      }
+    }
+
     // Optional Password fields
     if (companyForm.password) {
       if (companyForm.password.length < 6) {
@@ -451,6 +569,7 @@ export default function ProfileSettingsView({
       if (res.ok && data.success) {
         const comp = data.company || companyForm;
         const freshSaved = {
+          id: comp.id || companyForm.id || null,
           company_name: comp.company_name || companyForm.company_name,
           company_logo: comp.company_logo !== undefined ? (comp.company_logo || '') : companyForm.company_logo,
           phone: comp.phone || companyForm.phone,
@@ -463,6 +582,12 @@ export default function ProfileSettingsView({
           district: comp.district || companyForm.district,
           state: comp.state || companyForm.state,
           pincode: comp.pincode || companyForm.pincode,
+          name_of_the_bank: comp.name_of_the_bank !== undefined ? (comp.name_of_the_bank || '') : companyForm.name_of_the_bank,
+          account_name: comp.account_name !== undefined ? (comp.account_name || '') : companyForm.account_name,
+          account_no: comp.account_no !== undefined ? (comp.account_no || '') : companyForm.account_no,
+          ifc_code: comp.ifc_code !== undefined ? (comp.ifc_code || '') : companyForm.ifc_code,
+          qr_code: comp.qr_code !== undefined ? (comp.qr_code || '') : companyForm.qr_code,
+          authorized_signature: comp.authorized_signature !== undefined ? (comp.authorized_signature || '') : companyForm.authorized_signature,
           password: '',
           confirmPassword: '',
         };
@@ -561,7 +686,7 @@ export default function ProfileSettingsView({
             <p className="profile-main-subtitle">
               {userType === 'staff'
                 ? `Account credentials and security controls for ${userData.name || 'Staff'}`
-                : `Official company profile, GSTIN & tax identification, and registered office address`}
+                : `Official company profile, GSTIN, registered address, banking & authorized signature`}
             </p>
           </div>
         </div>
@@ -942,6 +1067,132 @@ export default function ProfileSettingsView({
                 </button>
               </div>
             </form>
+          </div>
+
+          {/* Read-Only Company Banking & Authorized Signature (fetched by Company ID) */}
+          <div className="profile-card" style={{ gridColumn: '1 / -1' }}>
+            <div className="profile-card-header">
+              <div className="profile-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 21h18" />
+                  <path d="M3 10h18" />
+                  <path d="M5 6l7-3 7 3" />
+                  <path d="M4 10v11" />
+                  <path d="M20 10v11" />
+                  <path d="M8 14v3" />
+                  <path d="M12 14v3" />
+                  <path d="M16 14v3" />
+                </svg>
+              </div>
+              <div style={{ flex: 1 }}>
+                <h2 className="profile-card-title">Company Banking &amp; Authorized Signature</h2>
+                <p className="profile-card-subtitle">
+                  Company bank details, payment QR code, and authorized signature used on invoices
+                </p>
+              </div>
+            </div>
+
+            <div className="profile-card-body">
+              <div className="profile-grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="staff-bank-name">
+                    <span>Bank</span>
+                  </label>
+                  <input
+                    id="staff-bank-name"
+                    type="text"
+                    className="form-input no-icon profile-readonly-input"
+                    value={staffCompanyBanking.name_of_the_bank || '-'}
+                    readOnly
+                    tabIndex={-1}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="staff-account-name">
+                    <span>Account Name</span>
+                  </label>
+                  <input
+                    id="staff-account-name"
+                    type="text"
+                    className="form-input no-icon profile-readonly-input"
+                    value={staffCompanyBanking.account_name || '-'}
+                    readOnly
+                    tabIndex={-1}
+                  />
+                </div>
+              </div>
+
+              <div className="profile-grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="staff-account-no">
+                    <span>Account Number</span>
+                  </label>
+                  <input
+                    id="staff-account-no"
+                    type="text"
+                    className="form-input no-icon profile-readonly-input"
+                    value={staffCompanyBanking.account_no || '-'}
+                    readOnly
+                    tabIndex={-1}
+                  />
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="staff-ifsc-code">
+                    <span>IFSC Code</span>
+                  </label>
+                  <input
+                    id="staff-ifsc-code"
+                    type="text"
+                    className="form-input no-icon profile-readonly-input"
+                    value={staffCompanyBanking.ifc_code || '-'}
+                    readOnly
+                    tabIndex={-1}
+                  />
+                </div>
+              </div>
+
+              <div className="profile-grid-2" style={{ marginTop: 8 }}>
+                <div className="form-group">
+                  <label className="form-label">
+                    <span>Payment QR Code</span>
+                  </label>
+                  {staffCompanyBanking.qr_code ? (
+                    <div style={{ padding: 12, border: '1px solid var(--slate-200)', borderRadius: 10, background: 'var(--slate-50)', display: 'inline-flex' }}>
+                      <img
+                        src={staffCompanyBanking.qr_code}
+                        alt="Payment QR Code"
+                        style={{ width: 120, height: 120, objectFit: 'contain', borderRadius: 6 }}
+                      />
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '0.85rem', color: 'var(--slate-500)', padding: '10px 0' }}>
+                      No payment QR code uploaded
+                    </div>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label">
+                    <span>Authorized Signature</span>
+                  </label>
+                  {staffCompanyBanking.authorized_signature ? (
+                    <div style={{ padding: 12, border: '1px solid var(--slate-200)', borderRadius: 10, background: 'var(--slate-50)', display: 'inline-flex' }}>
+                      <img
+                        src={staffCompanyBanking.authorized_signature}
+                        alt="Authorized Signature"
+                        style={{ maxWidth: 220, height: 88, objectFit: 'contain', borderRadius: 6 }}
+                      />
+                    </div>
+                  ) : (
+                    <div style={{ fontSize: '0.85rem', color: 'var(--slate-500)', padding: '10px 0' }}>
+                      No authorized signature uploaded
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
           </div>
         </div>
       ) : (
@@ -1338,7 +1589,168 @@ export default function ProfileSettingsView({
             </div>
           </div>
 
-          {/* Section 4: Optional Password Change */}
+          {/* Section 4: Banking & Authorized Signature */}
+          <div className="profile-card">
+            <div className="profile-card-header">
+              <div className="profile-card-icon">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 21h18" />
+                  <path d="M3 10h18" />
+                  <path d="M5 6l7-3 7 3" />
+                  <path d="M4 10v11" />
+                  <path d="M20 10v11" />
+                  <path d="M8 14v3" />
+                  <path d="M12 14v3" />
+                  <path d="M16 14v3" />
+                </svg>
+              </div>
+              <div>
+                <h2 className="profile-card-title">4. Banking &amp; Authorized Signature</h2>
+                <p className="profile-card-subtitle">
+                  Company bank account details, payment QR code, and authorized signature displayed on invoices and official documents
+                </p>
+              </div>
+            </div>
+
+            <div className="profile-card-body">
+              <div className="profile-grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="bank-name-input">
+                    <span>Bank</span>
+                    <span className="optional-badge">Optional</span>
+                  </label>
+                  <input
+                    id="bank-name-input"
+                    name="name_of_the_bank"
+                    type="text"
+                    maxLength={150}
+                    placeholder="e.g., State Bank of India"
+                    className={`form-input no-icon ${companyErrors.name_of_the_bank ? 'input-error' : ''}`}
+                    value={companyForm.name_of_the_bank}
+                    onChange={handleCompanyChange}
+                    disabled={companySubmitting}
+                  />
+                  {companyErrors.name_of_the_bank && (
+                    <div className="field-error-text">{companyErrors.name_of_the_bank}</div>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="account-name-input">
+                    <span>Account Name</span>
+                    <span className="optional-badge">Optional</span>
+                  </label>
+                  <input
+                    id="account-name-input"
+                    name="account_name"
+                    type="text"
+                    maxLength={255}
+                    placeholder="e.g., Landmark Associates"
+                    className={`form-input no-icon ${companyErrors.account_name ? 'input-error' : ''}`}
+                    value={companyForm.account_name}
+                    onChange={handleCompanyChange}
+                    disabled={companySubmitting}
+                  />
+                  {companyErrors.account_name && (
+                    <div className="field-error-text">{companyErrors.account_name}</div>
+                  )}
+                </div>
+              </div>
+
+              <div className="profile-grid-2">
+                <div className="form-group">
+                  <label className="form-label" htmlFor="account-no-input">
+                    <span>Account Number</span>
+                    <span className="optional-badge">Optional</span>
+                  </label>
+                  <input
+                    id="account-no-input"
+                    name="account_no"
+                    type="text"
+                    maxLength={50}
+                    placeholder="e.g., 123456789012"
+                    className={`form-input no-icon ${companyErrors.account_no ? 'input-error' : ''}`}
+                    value={companyForm.account_no}
+                    onChange={handleCompanyChange}
+                    disabled={companySubmitting}
+                  />
+                  {companyErrors.account_no && (
+                    <div className="field-error-text">{companyErrors.account_no}</div>
+                  )}
+                </div>
+
+                <div className="form-group">
+                  <label className="form-label" htmlFor="ifsc-code-input">
+                    <span>IFSC Code</span>
+                    <span className="optional-badge">Optional</span>
+                  </label>
+                  <input
+                    id="ifsc-code-input"
+                    name="ifc_code"
+                    type="text"
+                    maxLength={20}
+                    placeholder="e.g., SBIN0001234"
+                    className={`form-input no-icon ${companyErrors.ifc_code ? 'input-error' : ''}`}
+                    style={{ textTransform: 'uppercase' }}
+                    value={companyForm.ifc_code}
+                    onChange={handleCompanyChange}
+                    disabled={companySubmitting}
+                  />
+                  {companyErrors.ifc_code && (
+                    <div className="field-error-text">{companyErrors.ifc_code}</div>
+                  )}
+                </div>
+              </div>
+
+              {/* QR Code Subsection */}
+              <div className="more-settings-subsection">
+                <div className="more-settings-subhead">
+                  <h3 className="more-settings-subtitle">QR Code</h3>
+                  <p className="more-settings-subdesc">
+                    Upload your UPI / bank payment QR code to display in invoice payment sections
+                  </p>
+                </div>
+                <ImageAttachmentField
+                  id="qr-code-input"
+                  label="Payment QR Code"
+                  badgeText="Optional"
+                  value={companyForm.qr_code}
+                  onChange={(nextQr) => setCompanyForm((prev) => ({ ...prev, qr_code: nextQr }))}
+                  disabled={companySubmitting}
+                  previewType="qr"
+                  helperText="Supports PNG, JPG, JPEG, WEBP — kept sharp for scanning"
+                  maxDimension={800}
+                  preserveSharpness={true}
+                />
+              </div>
+
+              {/* Authorized Signature Subsection */}
+              <div className="more-settings-subsection">
+                <div className="more-settings-subhead">
+                  <h3 className="more-settings-subtitle">Authorized Signature</h3>
+                  <p className="more-settings-subdesc">
+                    Upload the company authorized signatory image to appear on generated invoices
+                  </p>
+                </div>
+                <ImageAttachmentField
+                  id="authorized-signature-input"
+                  label="Authorized Signature Image"
+                  badgeText="Optional"
+                  value={companyForm.authorized_signature}
+                  onChange={(nextSig) =>
+                    setCompanyForm((prev) => ({ ...prev, authorized_signature: nextSig }))
+                  }
+                  disabled={companySubmitting}
+                  previewType="signature"
+                  helperText="Supports PNG, JPG, JPEG, WEBP — transparent PNG recommended"
+                  maxDimension={800}
+                  preserveSharpness={true}
+                />
+              </div>
+            </div>
+          </div>
+
+          {/* Section 5: Optional Password Change */}
           <div className="profile-card">
             <div className="profile-card-header">
               <div className="profile-card-icon security-icon">
@@ -1348,7 +1760,7 @@ export default function ProfileSettingsView({
                 </svg>
               </div>
               <div>
-                <h2 className="profile-card-title">4. Change Company Password (Optional)</h2>
+                <h2 className="profile-card-title">5. Change Company Password (Optional)</h2>
                 <p className="profile-card-subtitle">
                   Leave these fields blank if you want to keep your current password
                 </p>

@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
+import { toMySqlDateTime } from '@/lib/dateTime';
+import { calculateTaxableAmount } from '@/lib/quotations';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/quotations/[id]
@@ -28,12 +32,28 @@ export async function GET(request, { params }) {
     }
 
     const quotationRows = await query(
-      `SELECT q.*, p.mobile AS party_mobile, p.party_name AS party_name_joined
+      `SELECT q.*,
+              p.mobile AS party_mobile,
+              p.party_name AS party_name_joined,
+              p.gst_registration_type AS party_gst_registration_type,
+              p.gst_number AS party_gst_number,
+              s.site_address1,
+              s.site_address_line2,
+              s.place AS site_place,
+              s.state AS site_state,
+              s.pincode AS site_pincode,
+              s.SGST_CGST AS site_sgst_cgst,
+              s.IGST AS site_igst,
+              s.gst_rate AS site_gst_rate,
+              s.sez AS site_sez,
+              s.ship_to_gstin AS site_ship_to_gstin
        FROM \`quotation\` q
        LEFT JOIN \`parties\` p 
          ON (p.id = q.party_id OR (q.party_id IS NULL AND TRIM(LOWER(p.party_name)) = TRIM(LOWER(q.customer_name))))
          AND p.company_id = q.company_id
-       WHERE q.quotation_number = ? AND q.company_id = ?
+       LEFT JOIN \`site\` s
+         ON s.id = q.site_id AND s.company_id = q.company_id
+       WHERE q.id = ? AND q.company_id = ?
        LIMIT 1`,
       [quotationNumber, companyId]
     );
@@ -51,7 +71,7 @@ export async function GET(request, { params }) {
       `SELECT qi.*, m.material_name, m.per_day_rate, m.per_month_rate
        FROM \`quotation_items\` qi
        JOIN \`material\` m ON m.id = qi.material_id AND m.company_id = qi.company_id
-       WHERE qi.quotation_number = ? AND qi.company_id = ?
+       WHERE qi.quotation_id = ? AND qi.company_id = ?
        ORDER BY qi.id ASC`,
       [quotationNumber, companyId]
     );
@@ -65,7 +85,11 @@ export async function GET(request, { params }) {
         customer_name: quotation.customer_name || quotation.party_name_joined || '',
         party_mobile: quotation.party_mobile || '',
         mobile_number: quotation.party_mobile || '',
+        site_sgst_cgst: Boolean(quotation.site_sgst_cgst),
+        site_igst: Boolean(quotation.site_igst),
+        site_sez: Boolean(quotation.site_sez),
         total_deposit_amount: quotation.total_deposite_amount,
+        taxable_amount: calculateTaxableAmount(quotation),
         items: items || [],
       },
     });
@@ -92,6 +116,9 @@ export async function PUT(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const quotationNumber = Number(resolvedParams.id);
@@ -105,7 +132,7 @@ export async function PUT(request, { params }) {
 
     // Verify existing quotation exists and belongs to company
     const existing = await query(
-      `SELECT * FROM \`quotation\` WHERE quotation_number = ? AND company_id = ? LIMIT 1`,
+      `SELECT * FROM \`quotation\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [quotationNumber, companyId]
     );
 
@@ -276,13 +303,7 @@ export async function PUT(request, { params }) {
       ? parseFloat(rawDeposit) || 0.00
       : parseFloat(currentQ.total_deposite_amount);
 
-    let quotationDate = null;
-    if (body.date) {
-      const parsedDate = new Date(body.date);
-      if (!isNaN(parsedDate.getTime())) {
-        quotationDate = parsedDate.toISOString().slice(0, 19).replace('T', ' ');
-      }
-    }
+    const quotationDate = body.date ? toMySqlDateTime(body.date) : null;
 
     // Validate Items
     const rawItems = Array.isArray(body.items) ? body.items : null;
@@ -362,13 +383,21 @@ export async function PUT(request, { params }) {
           );
         }
 
-        // Calculate Amount = qty × rate
+        // Calculate Amount = qty × rate × days
         const amount = item.amount !== undefined && !isNaN(parseFloat(item.amount))
           ? parseFloat(parseFloat(item.amount).toFixed(2))
-          : parseFloat((qty * rate).toFixed(2));
+          : parseFloat((qty * rate * days).toFixed(2));
         const remarks = item.remarks ? String(item.remarks).trim() : null;
 
+        const rawItemId =
+          item.id !== undefined && item.id !== null && String(item.id).trim() !== ''
+            ? Number(item.id)
+            : null;
+        const parsedItemId =
+          rawItemId && Number.isInteger(rawItemId) && rawItemId > 0 ? rawItemId : null;
+
         validatedItems.push({
+          id: parsedItemId,
           material_id: matId,
           qty,
           rate,
@@ -395,9 +424,8 @@ export async function PUT(request, { params }) {
           total_deposite_amount = ?,
           notes = ?,
           party_id = ?,
-          site_id = ?${quotationDate ? ', date = ?' : ''},
-          updated_at = NOW()
-        WHERE quotation_number = ? AND company_id = ?
+          site_id = ?${quotationDate ? ', date = ?' : ''}
+        WHERE id = ? AND company_id = ?
       `;
 
       const updateParams = [
@@ -417,36 +445,75 @@ export async function PUT(request, { params }) {
 
       await conn.execute(updateSql, updateParams);
 
-      // 2. If items were supplied, replace existing quotation items
+      // 2. If items were supplied, update existing rows in place, insert new ones, and delete removed ones
       if (validatedItems !== null) {
-        await conn.execute(
-          `DELETE FROM \`quotation_items\` WHERE quotation_number = ? AND company_id = ?`,
+        const [oldItems] = await conn.execute(
+          `SELECT id FROM \`quotation_items\` WHERE quotation_id = ? AND company_id = ?`,
           [quotationNumber, companyId]
         );
+        const existingIds = new Set((oldItems || []).map((row) => Number(row.id)));
+        const keptIds = new Set();
 
         for (const item of validatedItems) {
+          if (item.id && existingIds.has(item.id) && !keptIds.has(item.id)) {
+            await conn.execute(
+              `UPDATE \`quotation_items\`
+               SET material_id = ?, qty = ?, rate = ?, days = ?, amount = ?, remarks = ?
+               WHERE id = ? AND quotation_id = ? AND company_id = ?`,
+              [
+                item.material_id,
+                item.qty,
+                item.rate,
+                item.days,
+                item.amount,
+                item.remarks,
+                item.id,
+                quotationNumber,
+                companyId,
+              ]
+            );
+            keptIds.add(item.id);
+          } else {
+            await conn.execute(
+              `INSERT INTO \`quotation_items\` 
+                (quotation_id, material_id, company_id, qty, rate, days, amount, remarks)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+              [
+                quotationNumber,
+                item.material_id,
+                companyId,
+                item.qty,
+                item.rate,
+                item.days,
+                item.amount,
+                item.remarks,
+              ]
+            );
+          }
+        }
+
+        const idsToDelete = [...existingIds].filter((id) => !keptIds.has(id));
+        if (idsToDelete.length > 0) {
+          const deletePlaceholders = idsToDelete.map(() => '?').join(',');
           await conn.execute(
-            `INSERT INTO \`quotation_items\` 
-              (quotation_number, material_id, company_id, qty, rate, days, amount, remarks)
-             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-            [
-              quotationNumber,
-              item.material_id,
-              companyId,
-              item.qty,
-              item.rate,
-              item.days,
-              item.amount,
-              item.remarks,
-            ]
+            `DELETE FROM \`quotation_items\` WHERE id IN (${deletePlaceholders}) AND quotation_id = ? AND company_id = ?`,
+            [...idsToDelete, quotationNumber, companyId]
           );
         }
       }
+
+      await logAuditTrail({
+        tableName: 'quotation',
+        rowId: quotationNumber,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     // Fetch updated quotation
     const [updatedQ] = await query(
-      `SELECT * FROM \`quotation\` WHERE quotation_number = ? AND company_id = ? LIMIT 1`,
+      `SELECT * FROM \`quotation\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [quotationNumber, companyId]
     );
 
@@ -454,7 +521,7 @@ export async function PUT(request, { params }) {
       `SELECT qi.*, m.material_name 
        FROM \`quotation_items\` qi
        JOIN \`material\` m ON m.id = qi.material_id AND m.company_id = qi.company_id
-       WHERE qi.quotation_number = ? AND qi.company_id = ?
+       WHERE qi.quotation_id = ? AND qi.company_id = ?
        ORDER BY qi.id ASC`,
       [quotationNumber, companyId]
     );
@@ -503,6 +570,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const quotationNumber = Number(resolvedParams.id);
@@ -516,7 +586,7 @@ export async function DELETE(request, { params }) {
 
     // Verify quotation exists and belongs to company
     const existing = await query(
-      `SELECT quotation_number, customer_name FROM \`quotation\` WHERE quotation_number = ? AND company_id = ? LIMIT 1`,
+      `SELECT id, customer_name FROM \`quotation\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [quotationNumber, companyId]
     );
 
@@ -531,14 +601,22 @@ export async function DELETE(request, { params }) {
     await withTransaction(async (conn) => {
       // Explicitly delete items or let FK ON DELETE CASCADE handle it
       await conn.execute(
-        `DELETE FROM \`quotation_items\` WHERE quotation_number = ? AND company_id = ?`,
+        `DELETE FROM \`quotation_items\` WHERE quotation_id = ? AND company_id = ?`,
         [quotationNumber, companyId]
       );
 
       await conn.execute(
-        `DELETE FROM \`quotation\` WHERE quotation_number = ? AND company_id = ?`,
+        `DELETE FROM \`quotation\` WHERE id = ? AND company_id = ?`,
         [quotationNumber, companyId]
       );
+
+      await logAuditTrail({
+        tableName: 'quotation',
+        rowId: quotationNumber,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     return NextResponse.json({

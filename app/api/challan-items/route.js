@@ -1,11 +1,13 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { toMySqlDateTime } from '@/lib/dateTime';
+import { requireActionPermission } from '@/lib/permissions';
 
 /**
  * GET /api/challan-items
  * Retrieves challan items belonging to the logged-in company.
- * Query parameter ?challan_no= filters by specific challan.
+ * Query parameter ?challan_id= (or legacy ?challan_no=) filters by specific challan.
  */
 export async function GET(request) {
   try {
@@ -19,7 +21,7 @@ export async function GET(request) {
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const { searchParams } = new URL(request.url);
-    const challanNoParam = searchParams.get('challan_no')?.trim();
+    const challanIdParam = (searchParams.get('challan_id') || searchParams.get('challan_no'))?.trim();
     const statusParam = searchParams.get('status')?.trim();
     const customerNameParam = searchParams.get('customer_name')?.trim();
     const siteIdParam = searchParams.get('site_id')?.trim();
@@ -37,20 +39,23 @@ export async function GET(request) {
         c.site_id,
         c.date_and_time,
         s.site_address1,
-        s.place
+        s.site_address_line2,
+        s.place,
+        s.state,
+        s.pincode
       FROM \`challan_items\` ci
       JOIN \`material\` m ON m.id = ci.material_id AND m.company_id = ci.company_id
-      LEFT JOIN \`challan\` c ON c.challan_no = ci.challan_no AND c.company_id = ci.company_id
+      LEFT JOIN \`challan\` c ON c.id = ci.challan_id AND c.company_id = ci.company_id
       LEFT JOIN \`site\` s ON s.id = c.site_id AND s.company_id = ci.company_id
       WHERE ci.company_id = ?
     `;
     const params = [companyId];
 
-    if (challanNoParam) {
-      const challanNo = Number(challanNoParam);
-      if (challanNo && !isNaN(challanNo)) {
-        sql += ` AND ci.challan_no = ?`;
-        params.push(challanNo);
+    if (challanIdParam) {
+      const challanId = Number(challanIdParam);
+      if (challanId && !isNaN(challanId)) {
+        sql += ` AND ci.challan_id = ?`;
+        params.push(challanId);
       }
     }
 
@@ -88,13 +93,11 @@ export async function GET(request) {
       success: true,
       items: (items || []).map((it) => {
         const rawQty = Number(it.qty) || 0;
-        const issueDate = it.issue_date
-          ? (it.issue_date instanceof Date ? it.issue_date.toISOString() : String(it.issue_date))
-          : null;
+        const issueDate = toMySqlDateTime(it.issue_date);
 
         return {
           id: it.id,
-          challan_no: it.challan_no,
+          challan_id: it.challan_id,
           company_id: it.company_id,
           material_id: it.material_id,
           material_name: it.material_name,
@@ -105,7 +108,10 @@ export async function GET(request) {
           customer_name: it.customer_name,
           site_id: it.site_id,
           site_address1: it.site_address1,
+          site_address_line2: it.site_address_line2,
           place: it.place,
+          state: it.state,
+          pincode: it.pincode,
         };
       }),
     });
@@ -132,21 +138,24 @@ export async function POST(request) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const body = await request.json();
 
-    const challanNo = Number(body.challan_no);
-    if (!challanNo || isNaN(challanNo)) {
+    const challanId = Number(body.challan_id ?? body.challan_no);
+    if (!challanId || isNaN(challanId)) {
       return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', message: 'A valid challan_no is required.' },
+        { success: false, code: 'VALIDATION_ERROR', message: 'A valid challan_id is required.' },
         { status: 400 }
       );
     }
 
     // Verify challan exists and belongs to company
     const challanRows = await query(
-      `SELECT challan_no FROM \`challan\` WHERE challan_no = ? AND company_id = ? LIMIT 1`,
-      [challanNo, companyId]
+      `SELECT id FROM \`challan\` WHERE id = ? AND company_id = ? LIMIT 1`,
+      [challanId, companyId]
     );
 
     if (!challanRows || challanRows.length === 0) {
@@ -186,19 +195,13 @@ export async function POST(request) {
     }
 
     const remarks = body.remarks ? String(body.remarks).trim() : null;
-    let issueDate = null;
-    if (body.issue_date) {
-      const parsed = new Date(body.issue_date);
-      if (!isNaN(parsed.getTime())) {
-        issueDate = parsed.toISOString().slice(0, 19).replace('T', ' ');
-      }
-    }
+    const issueDate = body.issue_date ? toMySqlDateTime(body.issue_date) : null;
 
     const insertResult = await query(
       `INSERT INTO \`challan_items\` 
-        (challan_no, company_id, material_id, qty, remarks, issue_date)
+        (challan_id, company_id, material_id, qty, remarks, issue_date)
        VALUES (?, ?, ?, ?, ?, ?)`,
-      [challanNo, companyId, materialId, qty, remarks, issueDate]
+      [challanId, companyId, materialId, qty, remarks, issueDate]
     );
 
     const newItemId = insertResult.insertId;
@@ -217,15 +220,13 @@ export async function POST(request) {
         message: 'Challan item created successfully.',
         item: {
           id: newItem.id,
-          challan_no: newItem.challan_no,
+          challan_id: newItem.challan_id,
           company_id: newItem.company_id,
           material_id: newItem.material_id,
           material_name: newItem.material_name,
           qty: Number(newItem.qty),
           remarks: newItem.remarks || '',
-          issue_date: newItem.issue_date
-            ? (newItem.issue_date instanceof Date ? newItem.issue_date.toISOString() : String(newItem.issue_date))
-            : null,
+          issue_date: toMySqlDateTime(newItem.issue_date),
         },
       },
       { status: 201 }

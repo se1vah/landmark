@@ -2,6 +2,7 @@ import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { query } from '@/lib/db';
 import { signSessionToken, getSessionCookieOptions } from '@/lib/auth';
+import { buildPermissionState, toPermissionBool } from '@/lib/permissionUtils';
 
 export async function POST(request) {
   try {
@@ -48,6 +49,9 @@ export async function POST(request) {
            u.password, 
            u.status, 
            u.user_role_type_id,
+           u.create_access,
+           u.edit_access,
+           u.delete_access,
            c.company_name,
            c.status AS company_status,
            COALESCE(r.role_type_name, 'Staff') AS role_type_name
@@ -109,6 +113,15 @@ export async function POST(request) {
         );
       }
 
+      const staffPermissions = buildPermissionState(
+        {
+          create_access: toPermissionBool(user.create_access),
+          edit_access: toPermissionBool(user.edit_access),
+          delete_access: toPermissionBool(user.delete_access),
+        },
+        false
+      );
+
       // Create session payload for staff
       const sessionPayload = {
         id: user.id,
@@ -124,6 +137,9 @@ export async function POST(request) {
         role: user.role_type_name,
         role_type_name: user.role_type_name,
         user_role_type_id: user.user_role_type_id,
+        create_access: staffPermissions.create_access,
+        edit_access: staffPermissions.edit_access,
+        delete_access: staffPermissions.delete_access,
       };
 
       const token = await signSessionToken(sessionPayload);
@@ -134,6 +150,7 @@ export async function POST(request) {
           success: true,
           message: 'Login successful',
           user: sessionPayload,
+          permissions: staffPermissions,
           type: 'staff',
         },
         { status: 200 }
@@ -190,6 +207,8 @@ export async function POST(request) {
       );
     }
 
+    const adminPermissions = buildPermissionState(null, true);
+
     // Create secure authenticated session token
     const sessionPayload = {
       id: company.id,
@@ -201,6 +220,9 @@ export async function POST(request) {
       status: company.status,
       type: 'company',
       role: 'Company Admin',
+      create_access: true,
+      edit_access: true,
+      delete_access: true,
     };
 
     const token = await signSessionToken(sessionPayload);
@@ -211,6 +233,7 @@ export async function POST(request) {
         success: true,
         message: 'Login successful',
         company: sessionPayload,
+        permissions: adminPermissions,
         type: 'company',
       },
       { status: 200 }

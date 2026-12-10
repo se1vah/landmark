@@ -30,7 +30,7 @@ export async function GET(request, { params }) {
 
     // 1. Fetch Quotation
     const quotationRows = await query(
-      `SELECT * FROM \`quotation\` WHERE quotation_number = ? AND company_id = ? LIMIT 1`,
+      `SELECT * FROM \`quotation\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [quotationNumber, companyId]
     );
 
@@ -48,7 +48,7 @@ export async function GET(request, { params }) {
       `SELECT qi.*, m.material_name, m.per_day_rate, m.per_month_rate
        FROM \`quotation_items\` qi
        JOIN \`material\` m ON m.id = qi.material_id AND m.company_id = qi.company_id
-       WHERE qi.quotation_number = ? AND qi.company_id = ?
+       WHERE qi.quotation_id = ? AND qi.company_id = ?
        ORDER BY qi.id ASC`,
       [quotationNumber, companyId]
     );

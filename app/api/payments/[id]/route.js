@@ -2,6 +2,8 @@ import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
 import { updatePaymentRecord, deletePaymentRecord, getPaymentChallanLink } from '@/lib/payments';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditEntries, logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/payments/[id]
@@ -30,7 +32,7 @@ export async function GET(request, { params }) {
     const rows = await query(
       `SELECT 
         p.*,
-        c.challan_no,
+        c.id AS challan_id,
         c.customer_name AS challan_customer_name
        FROM \`payments\` p
        LEFT JOIN \`challan\` c ON c.payment_id = p.id AND c.company_id = p.company_id
@@ -52,7 +54,7 @@ export async function GET(request, { params }) {
       payment: {
         ...payment,
         amount: parseFloat(payment.amount) || 0,
-        is_linked_to_challan: Boolean(payment.challan_no),
+        is_linked_to_challan: Boolean(payment.challan_id),
       },
     });
   } catch (error) {
@@ -77,6 +79,9 @@ export async function PUT(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
@@ -124,13 +129,24 @@ export async function PUT(request, { params }) {
       // 1. Update payment record
       await updatePaymentRecord(paymentId, { category, amount }, companyId, conn);
 
+      const auditEntries = [
+        { tableName: 'payments', rowId: paymentId, action: 'Update' },
+      ];
+
       // 2. If linked to a challan, update challan's advance_payment to keep data in sync
-      if (linkedChallan && linkedChallan.challan_no) {
+      if (linkedChallan && linkedChallan.id) {
         await conn.execute(
-          `UPDATE \`challan\` SET advance_payment = ?, updated_at = NOW() WHERE challan_no = ? AND company_id = ?`,
-          [amount, linkedChallan.challan_no, companyId]
+          `UPDATE \`challan\` SET advance_payment = ? WHERE id = ? AND company_id = ?`,
+          [amount, linkedChallan.id, companyId]
         );
+        auditEntries.push({
+          tableName: 'challan',
+          rowId: linkedChallan.id,
+          action: 'Update',
+        });
       }
+
+      await logAuditEntries(auditEntries, { sessionUser, connection: conn });
     });
 
     const [updated] = await query(
@@ -144,7 +160,7 @@ export async function PUT(request, { params }) {
       payment: {
         ...updated,
         amount: parseFloat(updated.amount) || 0,
-        linked_challan_no: linkedChallan?.challan_no || null,
+        linked_challan_id: linkedChallan?.id || null,
       },
     });
   } catch (error) {
@@ -169,6 +185,9 @@ export async function DELETE(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
@@ -197,19 +216,30 @@ export async function DELETE(request, { params }) {
     // 2. Validate Challan references
     // Requirement 6: Ensure payment records cannot be deleted or modified through unrelated operations without validating their Challan references.
     const linkedChallan = await getPaymentChallanLink(paymentId, companyId);
-    if (linkedChallan && linkedChallan.challan_no) {
+    if (linkedChallan && linkedChallan.id) {
       return NextResponse.json(
         {
           success: false,
           code: 'PAYMENT_LINKED_TO_CHALLAN',
-          message: `Cannot delete Payment #${paymentId} because it is linked as advance payment to Challan #${linkedChallan.challan_no} (${linkedChallan.customer_name}). Please modify or delete the Challan directly.`,
+          message: `Cannot delete Payment #${paymentId} because it is linked as advance payment to Challan #${linkedChallan.id} (${linkedChallan.customer_name}). Please modify or delete the Challan directly.`,
         },
         { status: 400 }
       );
     }
 
     // 3. Delete standalone payment
-    await deletePaymentRecord(paymentId, companyId);
+    await withTransaction(async (conn) => {
+      const deleted = await deletePaymentRecord(paymentId, companyId, conn);
+      if (deleted) {
+        await logAuditTrail({
+          tableName: 'payments',
+          rowId: paymentId,
+          action: 'Delete',
+          sessionUser,
+          connection: conn,
+        });
+      }
+    });
 
     return NextResponse.json({
       success: true,

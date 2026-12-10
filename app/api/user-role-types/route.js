@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/user-role-types
@@ -111,17 +112,30 @@ export async function POST(request) {
       );
     }
 
-    const result = await query(
-      `INSERT INTO user_role_types (company_id, role_type_name, description) VALUES (?, ?, ?)`,
-      [companyId, cleanRoleName, cleanDescription]
-    );
+    const newRoleId = await withTransaction(async (conn) => {
+      const [result] = await conn.execute(
+        `INSERT INTO user_role_types (company_id, role_type_name, description) VALUES (?, ?, ?)`,
+        [companyId, cleanRoleName, cleanDescription]
+      );
+
+      const insertedId = result.insertId;
+      await logAuditTrail({
+        tableName: 'user_role_types',
+        rowId: insertedId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
+
+      return insertedId;
+    });
 
     return NextResponse.json(
       {
         success: true,
         message: 'Role type created successfully.',
         role: {
-          id: result.insertId,
+          id: newRoleId,
           company_id: companyId,
           role_type_name: cleanRoleName,
           description: cleanDescription,

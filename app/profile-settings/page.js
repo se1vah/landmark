@@ -20,7 +20,9 @@ export default async function ProfileSettingsPage() {
         `SELECT 
           u.id, u.company_id, u.name, u.contact, u.email, u.status, u.user_role_type_id,
           COALESCE(r.role_type_name, 'Staff') AS role_type_name,
-          c.company_name, c.company_logo
+          c.company_name, c.company_logo,
+          c.name_of_the_bank, c.account_name, c.account_no, c.ifc_code,
+          c.qr_code, c.authorized_signature
          FROM \`user\` u
          INNER JOIN \`company\` c ON u.company_id = c.id
          LEFT JOIN \`user_role_types\` r ON u.user_role_type_id = r.id
@@ -31,6 +33,7 @@ export default async function ProfileSettingsPage() {
       if (rows && rows.length > 0) {
         initialData = {
           id: rows[0].id,
+          company_id: rows[0].company_id,
           name: rows[0].name || '',
           contact: rows[0].contact || '',
           email: rows[0].email || '',
@@ -38,6 +41,12 @@ export default async function ProfileSettingsPage() {
           status: rows[0].status || 'Active',
           company_name: rows[0].company_name || '',
           company_logo: rows[0].company_logo || '',
+          name_of_the_bank: rows[0].name_of_the_bank || '',
+          account_name: rows[0].account_name || '',
+          account_no: rows[0].account_no || '',
+          ifc_code: rows[0].ifc_code || '',
+          qr_code: rows[0].qr_code || '',
+          authorized_signature: rows[0].authorized_signature || '',
           user_role_type_id: rows[0].user_role_type_id,
         };
       }
@@ -46,7 +55,9 @@ export default async function ProfileSettingsPage() {
       const rows = await query(
         `SELECT id, company_name, phone, email, gstin, pan_number,
                 address_line1, address_line2, city, district, state, pincode,
-                company_logo
+                company_logo,
+                name_of_the_bank, account_name, account_no, ifc_code,
+                qr_code, authorized_signature
          FROM company
          WHERE id = ?
          LIMIT 1`,
@@ -54,6 +65,7 @@ export default async function ProfileSettingsPage() {
       );
       if (rows && rows.length > 0) {
         initialData = {
+          id: rows[0].id || companyId,
           company_name: rows[0].company_name || '',
           company_logo: rows[0].company_logo || '',
           phone: rows[0].phone || '',
@@ -66,6 +78,12 @@ export default async function ProfileSettingsPage() {
           district: rows[0].district || '',
           state: rows[0].state || '',
           pincode: rows[0].pincode || '',
+          name_of_the_bank: rows[0].name_of_the_bank || '',
+          account_name: rows[0].account_name || '',
+          account_no: rows[0].account_no || '',
+          ifc_code: rows[0].ifc_code || '',
+          qr_code: rows[0].qr_code || '',
+          authorized_signature: rows[0].authorized_signature || '',
           password: '',
           confirmPassword: '',
         };

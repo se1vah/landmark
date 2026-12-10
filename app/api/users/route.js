@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import bcrypt from 'bcryptjs';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { toPermissionBool } from '@/lib/permissionUtils';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/users
@@ -58,7 +60,9 @@ export async function GET(request) {
         u.email,
         u.status,
         u.user_role_type_id,
-        u.created_at,
+        u.create_access,
+        u.edit_access,
+        u.delete_access,
         COALESCE(r.role_type_name, 'Unassigned') AS role_type_name
       FROM \`user\` u
       LEFT JOIN \`user_role_types\` r 
@@ -87,11 +91,17 @@ export async function GET(request) {
     sql += ` ORDER BY u.id DESC`;
 
     const users = await query(sql, params);
+    const normalizedUsers = (users || []).map((u) => ({
+      ...u,
+      create_access: toPermissionBool(u.create_access),
+      edit_access: toPermissionBool(u.edit_access),
+      delete_access: toPermissionBool(u.delete_access),
+    }));
 
     return NextResponse.json({
       success: true,
-      users: users || [],
-      user: users && users.length > 0 ? users[0] : null,
+      users: normalizedUsers,
+      user: normalizedUsers.length > 0 ? normalizedUsers[0] : null,
     });
   } catch (error) {
     console.error('GET /api/users error:', error);
@@ -136,7 +146,17 @@ export async function POST(request) {
       );
     }
 
-    const { name, contact, email, password, user_role_type_id, status } = body;
+    const {
+      name,
+      contact,
+      email,
+      password,
+      user_role_type_id,
+      status,
+      create_access,
+      edit_access,
+      delete_access,
+    } = body;
 
     // --- Validation: Name ---
     if (!name || typeof name !== 'string' || !name.trim()) {
@@ -257,19 +277,48 @@ export async function POST(request) {
     // --- Hash Password with bcryptjs ---
     const hashedPassword = await bcrypt.hash(password, 10);
 
+    // --- Access Permissions (default false / denied unless explicitly granted) ---
+    const createAccess = toPermissionBool(create_access);
+    const editAccess = toPermissionBool(edit_access);
+    const deleteAccess = toPermissionBool(delete_access);
+
     // --- Insert User Record ---
-    const insertResult = await query(
-      `INSERT INTO \`user\` (company_id, name, contact, email, password, status, user_role_type_id, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NOW())`,
-      [companyId, cleanName, cleanContact, cleanEmail, hashedPassword, cleanStatus, roleId]
-    );
+    const newUserId = await withTransaction(async (conn) => {
+      const [insertResult] = await conn.execute(
+        `INSERT INTO \`user\` (company_id, name, contact, email, password, status, user_role_type_id, create_access, edit_access, delete_access)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          companyId,
+          cleanName,
+          cleanContact,
+          cleanEmail,
+          hashedPassword,
+          cleanStatus,
+          roleId,
+          createAccess ? 1 : 0,
+          editAccess ? 1 : 0,
+          deleteAccess ? 1 : 0,
+        ]
+      );
+
+      const insertedId = insertResult.insertId;
+      await logAuditTrail({
+        tableName: 'user',
+        rowId: insertedId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
+
+      return insertedId;
+    });
 
     return NextResponse.json(
       {
         success: true,
         message: 'User created successfully.',
         user: {
-          id: insertResult.insertId,
+          id: newUserId,
           company_id: companyId,
           name: cleanName,
           contact: cleanContact,
@@ -277,6 +326,9 @@ export async function POST(request) {
           status: cleanStatus,
           user_role_type_id: roleId,
           role_type_name: roleRows[0].role_type_name,
+          create_access: createAccess,
+          edit_access: editAccess,
+          delete_access: deleteAccess,
         },
       },
       { status: 201 }

@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/user-role-types/[id]
@@ -144,10 +145,20 @@ export async function PUT(request, { params }) {
       );
     }
 
-    await query(
-      `UPDATE user_role_types SET role_type_name = ?, description = ? WHERE id = ? AND company_id = ?`,
-      [cleanRoleName, cleanDescription, roleId, sessionUser.id]
-    );
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `UPDATE user_role_types SET role_type_name = ?, description = ? WHERE id = ? AND company_id = ?`,
+        [cleanRoleName, cleanDescription, roleId, sessionUser.id]
+      );
+
+      await logAuditTrail({
+        tableName: 'user_role_types',
+        rowId: roleId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     return NextResponse.json({
       success: true,
@@ -229,10 +240,20 @@ export async function DELETE(request, { params }) {
       );
     }
 
-    await query(
-      `DELETE FROM user_role_types WHERE id = ? AND company_id = ?`,
-      [roleId, sessionUser.id]
-    );
+    await withTransaction(async (conn) => {
+      await conn.execute(
+        `DELETE FROM user_role_types WHERE id = ? AND company_id = ?`,
+        [roleId, sessionUser.id]
+      );
+
+      await logAuditTrail({
+        tableName: 'user_role_types',
+        rowId: roleId,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
+    });
 
     return NextResponse.json({
       success: true,

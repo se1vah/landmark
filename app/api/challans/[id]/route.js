@@ -2,6 +2,11 @@ import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
 import { createPaymentRecord, updatePaymentRecord, deletePaymentRecord } from '@/lib/payments';
+import { mapReturnItemRow, validateAndPrepareReturnItems } from '@/lib/returnItems';
+import { toMySqlDateTime, getCurrentIstDateYmd } from '@/lib/dateTime';
+import { parseOptionalChallanNumber, checkChallanNumberUnique } from '@/lib/challans';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/challans/[id]
@@ -41,14 +46,13 @@ export async function GET(request, { params }) {
         p.mobile AS party_mobile,
         pay.category AS payment_category,
         pay.amount AS payment_amount,
-        pay.created_at AS payment_date,
         q.project_name
        FROM \`challan\` c
-       INNER JOIN \`site\` s ON c.site_id = s.id AND s.company_id = c.company_id
-       INNER JOIN \`parties\` p ON s.party_id = p.id AND p.company_id = c.company_id
+       LEFT JOIN \`site\` s ON c.site_id = s.id AND s.company_id = c.company_id
+       LEFT JOIN \`parties\` p ON s.party_id = p.id AND p.company_id = c.company_id
        LEFT JOIN \`payments\` pay ON c.payment_id = pay.id AND pay.company_id = c.company_id
-       LEFT JOIN \`quotation\` q ON c.quotation_number = q.quotation_number AND q.company_id = c.company_id
-       WHERE c.challan_no = ? AND c.company_id = ?
+       LEFT JOIN \`quotation\` q ON c.quotation_id = q.id AND q.company_id = c.company_id
+       WHERE c.id = ? AND c.company_id = ?
        LIMIT 1`,
       [challanNo, companyId]
     );
@@ -70,35 +74,18 @@ export async function GET(request, { params }) {
         `SELECT ri.*, m.material_name, m.per_day_rate, m.per_month_rate
          FROM \`return_items\` ri
          JOIN \`material\` m ON m.id = ri.material_id AND m.company_id = ri.company_id
-         WHERE ri.challan_no = ? AND ri.company_id = ?
+         WHERE ri.challan_id = ? AND ri.company_id = ?
          ORDER BY ri.id ASC`,
         [String(challanNo), companyId]
       );
 
-      formattedItems = (returnRows || []).map((it) => {
-        const rawQty = Number(it.qty) || 0;
-        const returnDate = it.return_date
-          ? (it.return_date instanceof Date ? it.return_date.toISOString().slice(0, 10) : String(it.return_date).slice(0, 10))
-          : null;
-
-        return {
-          id: it.id,
-          challan_no: it.challan_no,
-          material_id: it.material_id,
-          material_name: it.material_name,
-          qty: rawQty,
-          return_qty: rawQty,
-          scrap_qty: Number(it.scrap_qty) || 0,
-          return_date: returnDate,
-          remarks: '',
-        };
-      });
+      formattedItems = (returnRows || []).map(mapReturnItemRow);
     } else {
       const items = await query(
         `SELECT ci.*, m.material_name, m.per_day_rate, m.per_month_rate
          FROM \`challan_items\` ci
          JOIN \`material\` m ON m.id = ci.material_id AND m.company_id = ci.company_id
-         WHERE ci.challan_no = ? AND ci.company_id = ?
+         WHERE ci.challan_id = ? AND ci.company_id = ?
          ORDER BY ci.id ASC`,
         [challanNo, companyId]
       );
@@ -118,13 +105,11 @@ export async function GET(request, { params }) {
         }
 
         const rawQty = Number(it.qty) || 0;
-        const issueDate = it.issue_date
-          ? (it.issue_date instanceof Date ? it.issue_date.toISOString() : String(it.issue_date))
-          : null;
+        const issueDate = toMySqlDateTime(it.issue_date);
 
         return {
           id: it.id,
-          challan_no: it.challan_no,
+          challan_id: it.challan_id,
           material_id: it.material_id,
           material_name: it.material_name,
           qty: rawQty,
@@ -168,6 +153,9 @@ export async function PUT(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const challanNo = Number(resolvedParams.id);
@@ -181,7 +169,7 @@ export async function PUT(request, { params }) {
 
     // Verify existing challan
     const existingRows = await query(
-      `SELECT * FROM \`challan\` WHERE challan_no = ? AND company_id = ? LIMIT 1`,
+      `SELECT * FROM \`challan\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [challanNo, companyId]
     );
 
@@ -238,33 +226,60 @@ export async function PUT(request, { params }) {
       );
     }
 
-    // Site ID
-    let siteId = currentChallan.site_id;
+    // Site ID (Required for Taken; optional/nullable for Return)
+    let siteId = challanType === 'Return' ? null : currentChallan.site_id;
     if (body.site_id !== undefined) {
-      const sId = Number(body.site_id);
-      if (!sId || isNaN(sId)) {
-        return NextResponse.json(
-          { success: false, code: 'VALIDATION_ERROR', message: 'Valid site selection is required.' },
-          { status: 400 }
+      const hasSiteInput = body.site_id !== null && String(body.site_id).trim() !== '';
+      if (challanType === 'Taken') {
+        const sId = Number(body.site_id);
+        if (!sId || isNaN(sId)) {
+          return NextResponse.json(
+            { success: false, code: 'VALIDATION_ERROR', message: 'Valid site selection is required.' },
+            { status: 400 }
+          );
+        }
+        const siteCheck = await query(
+          `SELECT s.id FROM \`site\` s 
+           INNER JOIN \`parties\` p ON s.party_id = p.id 
+           WHERE s.id = ? AND s.company_id = ? AND p.company_id = ? LIMIT 1`,
+          [sId, companyId, companyId]
         );
+        if (!siteCheck || siteCheck.length === 0) {
+          return NextResponse.json(
+            { success: false, code: 'INVALID_SITE', message: 'Selected site does not exist in your company.' },
+            { status: 400 }
+          );
+        }
+        siteId = sId;
+      } else if (hasSiteInput) {
+        const sId = Number(body.site_id);
+        if (sId && !isNaN(sId)) {
+          const siteCheck = await query(
+            `SELECT s.id FROM \`site\` s 
+             INNER JOIN \`parties\` p ON s.party_id = p.id 
+             WHERE s.id = ? AND s.company_id = ? AND p.company_id = ? LIMIT 1`,
+            [sId, companyId, companyId]
+          );
+          if (!siteCheck || siteCheck.length === 0) {
+            return NextResponse.json(
+              { success: false, code: 'INVALID_SITE', message: 'Selected site does not exist in your company.' },
+              { status: 400 }
+            );
+          }
+          siteId = sId;
+        }
+      } else {
+        siteId = null;
       }
-      const siteCheck = await query(
-        `SELECT s.id FROM \`site\` s 
-         INNER JOIN \`parties\` p ON s.party_id = p.id 
-         WHERE s.id = ? AND s.company_id = ? AND p.company_id = ? LIMIT 1`,
-        [sId, companyId, companyId]
+    } else if (challanType === 'Taken' && (!siteId || isNaN(Number(siteId)))) {
+      return NextResponse.json(
+        { success: false, code: 'VALIDATION_ERROR', message: 'Valid site selection is required.' },
+        { status: 400 }
       );
-      if (!siteCheck || siteCheck.length === 0) {
-        return NextResponse.json(
-          { success: false, code: 'INVALID_SITE', message: 'Selected site does not exist in your company.' },
-          { status: 400 }
-        );
-      }
-      siteId = sId;
     }
 
-    // Quotation Number cannot be changed after Challan creation
-    const quotationNumber = currentChallan.quotation_number;
+    // Quotation ID cannot be changed after Challan creation
+    const quotationId = currentChallan.quotation_id;
 
     const customerAddress = body.customer_address !== undefined
       ? (body.customer_address ? String(body.customer_address).trim() : null)
@@ -278,6 +293,32 @@ export async function PUT(request, { params }) {
       ? (body.vehicle_no ? String(body.vehicle_no).trim().slice(0, 30) : null)
       : currentChallan.vehicle_no;
 
+    let challanNumberVal = currentChallan.challan_number !== undefined ? currentChallan.challan_number : null;
+    if (body.challan_number !== undefined) {
+      const parsedChallanNumber = parseOptionalChallanNumber(body.challan_number);
+      if (!parsedChallanNumber.valid) {
+        return NextResponse.json(
+          { success: false, code: 'VALIDATION_ERROR', message: parsedChallanNumber.message },
+          { status: 400 }
+        );
+      }
+      challanNumberVal = parsedChallanNumber.value;
+
+      if (challanNumberVal !== null) {
+        const isUnique = await checkChallanNumberUnique(query, challanNumberVal, challanNo);
+        if (!isUnique) {
+          return NextResponse.json(
+            {
+              success: false,
+              code: 'DUPLICATE_CHALLAN_NUMBER',
+              message: `Challan Number ${challanNumberVal} already exists. Please enter a unique Challan Number.`,
+            },
+            { status: 409 }
+          );
+        }
+      }
+    }
+
     const toBoolean = (val) => val === true || val === 1 || val === 'true' || val === '1';
 
     const labour = body.labour !== undefined
@@ -290,13 +331,7 @@ export async function PUT(request, { params }) {
 
     const newAdvancePayment = challanType === 'Return' ? 0.00 : (body.advance_payment !== undefined ? parseFloat(body.advance_payment) || 0.00 : parseFloat(currentChallan.advance_payment));
 
-    let dateAndTime = null;
-    if (body.date_and_time) {
-      const parsedDate = new Date(body.date_and_time);
-      if (!isNaN(parsedDate.getTime())) {
-        dateAndTime = parsedDate.toISOString().slice(0, 19).replace('T', ' ');
-      }
-    }
+    const dateAndTime = body.date_and_time ? toMySqlDateTime(body.date_and_time) : null;
     const updateDate = body.date_and_time !== undefined;
 
     // Validate Items if provided
@@ -357,15 +392,9 @@ export async function PUT(request, { params }) {
           }
 
           const remarks = item.remarks ? String(item.remarks).trim() : null;
-          let issueDate = null;
-          if (item.issue_date) {
-            const parsed = new Date(item.issue_date);
-            if (!isNaN(parsed.getTime())) {
-              issueDate = parsed.toISOString().slice(0, 19).replace('T', ' ');
-            }
-          } else if (dateAndTime) {
-            issueDate = dateAndTime;
-          }
+          const issueDate = item.issue_date
+            ? toMySqlDateTime(item.issue_date)
+            : dateAndTime;
 
           validatedItems.push({
             material_id: matId,
@@ -377,144 +406,20 @@ export async function PUT(request, { params }) {
         }
       } else {
         // challanType === 'Return'
-        const returnCandidateItems = rawItems.filter((item) => {
-          const rQty = parseInt(item.return_qty !== undefined ? item.return_qty : item.qty, 10);
-          return !isNaN(rQty) && rQty > 0;
+        const validation = await validateAndPrepareReturnItems(query, {
+          companyId,
+          siteId,
+          customerName,
+          rawItems,
+          excludeChallanNo: challanNo,
         });
-
-        if (returnCandidateItems.length === 0) {
+        if (validation.error) {
           return NextResponse.json(
-            {
-              success: false,
-              code: 'VALIDATION_ERROR',
-              message: 'At least one material item must have Return Qty greater than 0.',
-            },
-            { status: 400 }
+            { success: false, code: validation.error.code, message: validation.error.message },
+            { status: validation.error.status }
           );
         }
-
-        const materialIds = [
-          ...new Set(
-            returnCandidateItems
-              .map((item) => Number(item.material_id))
-              .filter((id) => !isNaN(id) && id > 0)
-          ),
-        ];
-
-        const placeholders = materialIds.map(() => '?').join(',');
-        const companyMaterials = await query(
-          `SELECT id, material_name 
-           FROM \`material\` 
-           WHERE id IN (${placeholders}) AND company_id = ?`,
-          [...materialIds, companyId]
-        );
-
-        const materialMap = new Map();
-        (companyMaterials || []).forEach((m) => {
-          materialMap.set(m.id, m);
-        });
-
-        // Compute balances excluding current challan_no so updated quantities don't conflict
-        const takenBalances = await query(
-          `SELECT ci.material_id, COALESCE(SUM(ci.qty), 0) AS total_taken
-           FROM \`challan_items\` ci
-           INNER JOIN \`challan\` c ON c.challan_no = ci.challan_no AND c.company_id = ci.company_id
-           WHERE c.site_id = ? AND c.company_id = ? AND c.challan_type = 'Taken' AND ci.material_id IN (${placeholders})
-           GROUP BY ci.material_id`,
-          [siteId, companyId, ...materialIds]
-        );
-        const takenMap = new Map();
-        (takenBalances || []).forEach((row) => {
-          takenMap.set(Number(row.material_id), Number(row.total_taken) || 0);
-        });
-
-        const returnBalances = await query(
-          `SELECT ri.material_id, COALESCE(SUM(ri.qty), 0) AS total_returned
-           FROM \`return_items\` ri
-           INNER JOIN \`challan\` c ON c.challan_no = ri.challan_no AND c.company_id = ri.company_id
-           WHERE c.site_id = ? AND c.company_id = ? AND c.challan_type = 'Return' AND c.challan_no != ? AND ri.material_id IN (${placeholders})
-           GROUP BY ri.material_id`,
-          [siteId, companyId, challanNo, ...materialIds]
-        );
-        const returnMap = new Map();
-        (returnBalances || []).forEach((row) => {
-          returnMap.set(Number(row.material_id), Number(row.total_returned) || 0);
-        });
-
-        validatedItems = [];
-        for (let i = 0; i < returnCandidateItems.length; i++) {
-          const item = returnCandidateItems[i];
-          const matId = Number(item.material_id);
-          if (!matId || !materialMap.has(matId)) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: 'INVALID_MATERIAL',
-                message: `Item #${i + 1} has an invalid material or the material does not belong to your company.`,
-              },
-              { status: 400 }
-            );
-          }
-
-          const materialName = materialMap.get(matId).material_name;
-          const returnQty = parseInt(item.return_qty !== undefined ? item.return_qty : item.qty, 10);
-          const scrapQty = parseInt(item.scrap_qty || 0, 10);
-
-          if (isNaN(returnQty) || returnQty <= 0) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: 'VALIDATION_ERROR',
-                message: `Return quantity for "${materialName}" must be an integer greater than 0.`,
-              },
-              { status: 400 }
-            );
-          }
-
-          if (isNaN(scrapQty) || scrapQty < 0) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: 'VALIDATION_ERROR',
-                message: `Scrap quantity for "${materialName}" cannot be negative.`,
-              },
-              { status: 400 }
-            );
-          }
-
-          if (scrapQty > returnQty) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: 'VALIDATION_ERROR',
-                message: `Scrap quantity (${scrapQty}) cannot exceed return quantity (${returnQty}) for "${materialName}".`,
-              },
-              { status: 400 }
-            );
-          }
-
-          const totalTaken = takenMap.get(matId) || 0;
-          const totalReturned = returnMap.get(matId) || 0;
-          const availableBalance = Math.max(0, totalTaken - totalReturned);
-
-          if (returnQty > availableBalance) {
-            return NextResponse.json(
-              {
-                success: false,
-                code: 'VALIDATION_ERROR',
-                message: `Return quantity (${returnQty}) cannot exceed available balance (${availableBalance}) for material "${materialName}".`,
-              },
-              { status: 400 }
-            );
-          }
-
-          validatedItems.push({
-            material_id: matId,
-            qty: returnQty,
-            scrap_qty: scrapQty,
-            material_name: materialName,
-          });
-        }
+        validatedItems = validation.items;
       }
     }
 
@@ -542,7 +447,7 @@ export async function PUT(request, { params }) {
         // newAdvancePayment is 0.00 or challanType is Return
         if (finalPaymentId) {
           await conn.execute(
-            `UPDATE \`challan\` SET payment_id = NULL WHERE challan_no = ? AND company_id = ?`,
+            `UPDATE \`challan\` SET payment_id = NULL WHERE id = ? AND company_id = ?`,
             [challanNo, companyId]
           );
 
@@ -557,30 +462,31 @@ export async function PUT(request, { params }) {
         SET 
           challan_type = ?,
           site_id = ?,
-          quotation_number = ?,
+          quotation_id = ?,
           customer_name = ?,
           customer_address = ?,
           mobile_number = ?,
           labour = ?,
           oil_cleaning = ?,
           vehicle_no = ?,
+          challan_number = ?,
           advance_payment = ?,
           payment_id = ?
-          ${updateDate ? ', date_and_time = ?' : ''},
-          updated_at = NOW()
-        WHERE challan_no = ? AND company_id = ?
+          ${updateDate ? ', date_and_time = ?' : ''}
+        WHERE id = ? AND company_id = ?
       `;
 
       const updateParams = [
         challanType,
         siteId,
-        quotationNumber,
+        quotationId,
         customerName,
         customerAddress,
         mobileNumber,
         labour ? 1 : 0,
         oilCleaning ? 1 : 0,
         vehicleNo,
+        challanNumberVal,
         newAdvancePayment,
         finalPaymentId,
       ];
@@ -593,18 +499,18 @@ export async function PUT(request, { params }) {
       if (validatedItems !== null) {
         if (challanType === 'Taken') {
           await conn.execute(
-            `DELETE FROM \`challan_items\` WHERE challan_no = ? AND company_id = ?`,
+            `DELETE FROM \`challan_items\` WHERE challan_id = ? AND company_id = ?`,
             [challanNo, companyId]
           );
           await conn.execute(
-            `DELETE FROM \`return_items\` WHERE challan_no = ? AND company_id = ?`,
+            `DELETE FROM \`return_items\` WHERE challan_id = ? AND company_id = ?`,
             [String(challanNo), companyId]
           );
 
           for (const it of validatedItems) {
             await conn.execute(
               `INSERT INTO \`challan_items\` (
-                challan_no, company_id, material_id, qty, remarks, issue_date
+                challan_id, company_id, material_id, qty, remarks, issue_date
               ) VALUES (?, ?, ?, ?, ?, ?)`,
               [
                 challanNo,
@@ -619,20 +525,20 @@ export async function PUT(request, { params }) {
         } else {
           // Return Challan -> replace in return_items
           await conn.execute(
-            `DELETE FROM \`return_items\` WHERE challan_no = ? AND company_id = ?`,
+            `DELETE FROM \`return_items\` WHERE challan_id = ? AND company_id = ?`,
             [String(challanNo), companyId]
           );
           await conn.execute(
-            `DELETE FROM \`challan_items\` WHERE challan_no = ? AND company_id = ?`,
+            `DELETE FROM \`challan_items\` WHERE challan_id = ? AND company_id = ?`,
             [challanNo, companyId]
           );
 
-          const returnDate = dateAndTime ? dateAndTime.slice(0, 10) : new Date().toISOString().slice(0, 10);
+          const returnDate = dateAndTime ? dateAndTime.slice(0, 10) : getCurrentIstDateYmd();
           for (const it of validatedItems) {
             await conn.execute(
               `INSERT INTO \`return_items\` (
-                challan_no, company_id, material_id, return_date, qty, scrap_qty
-              ) VALUES (?, ?, ?, ?, ?, ?)`,
+                challan_id, company_id, material_id, return_date, qty, scrap_qty, excess_qty
+              ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
               [
                 String(challanNo),
                 companyId,
@@ -640,21 +546,30 @@ export async function PUT(request, { params }) {
                 returnDate,
                 it.qty,
                 it.scrap_qty || 0,
+                it.excess_qty || 0,
               ]
             );
           }
         }
       }
+
+      await logAuditTrail({
+        tableName: 'challan',
+        rowId: challanNo,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     // Fetch updated challan with full details
     const [updated] = await query(
       `SELECT c.*, s.site_address1, s.place, p.party_name, pay.category AS payment_category
        FROM \`challan\` c
-       INNER JOIN \`site\` s ON c.site_id = s.id AND s.company_id = c.company_id
-       INNER JOIN \`parties\` p ON s.party_id = p.id AND p.company_id = c.company_id
+       LEFT JOIN \`site\` s ON c.site_id = s.id AND s.company_id = c.company_id
+       LEFT JOIN \`parties\` p ON s.party_id = p.id AND p.company_id = c.company_id
        LEFT JOIN \`payments\` pay ON c.payment_id = pay.id AND pay.company_id = c.company_id
-       WHERE c.challan_no = ? AND c.company_id = ? 
+       WHERE c.id = ? AND c.company_id = ? 
        LIMIT 1`,
       [challanNo, companyId]
     );
@@ -665,38 +580,28 @@ export async function PUT(request, { params }) {
         `SELECT ri.*, m.material_name 
          FROM \`return_items\` ri
          JOIN \`material\` m ON m.id = ri.material_id AND m.company_id = ri.company_id
-         WHERE ri.challan_no = ? AND ri.company_id = ?
+         WHERE ri.challan_id = ? AND ri.company_id = ?
          ORDER BY ri.id ASC`,
         [String(challanNo), companyId]
       );
-      formattedUpdatedItems = (returnRows || []).map((it) => ({
-        id: it.id,
-        challan_no: it.challan_no,
-        material_id: it.material_id,
-        material_name: it.material_name,
-        qty: Number(it.qty) || 0,
-        return_qty: Number(it.qty) || 0,
-        scrap_qty: Number(it.scrap_qty) || 0,
-        return_date: it.return_date ? (it.return_date instanceof Date ? it.return_date.toISOString().slice(0, 10) : String(it.return_date).slice(0, 10)) : null,
-        remarks: '',
-      }));
+      formattedUpdatedItems = (returnRows || []).map(mapReturnItemRow);
     } else {
       const updatedItems = await query(
         `SELECT ci.*, m.material_name 
          FROM \`challan_items\` ci
          JOIN \`material\` m ON m.id = ci.material_id AND m.company_id = ci.company_id
-         WHERE ci.challan_no = ? AND ci.company_id = ?
+         WHERE ci.challan_id = ? AND ci.company_id = ?
          ORDER BY ci.id ASC`,
         [challanNo, companyId]
       );
       formattedUpdatedItems = (updatedItems || []).map((it) => ({
         id: it.id,
-        challan_no: it.challan_no,
+        challan_id: it.challan_id,
         material_id: it.material_id,
         material_name: it.material_name,
         qty: Number(it.qty) || 0,
         remarks: it.remarks || '',
-        issue_date: it.issue_date ? (it.issue_date instanceof Date ? it.issue_date.toISOString() : String(it.issue_date)) : null,
+        issue_date: toMySqlDateTime(it.issue_date),
       }));
     }
 
@@ -714,6 +619,16 @@ export async function PUT(request, { params }) {
     });
   } catch (error) {
     console.error('PUT /api/challans/[id] error:', error);
+    if (error?.code === 'ER_DUP_ENTRY') {
+      return NextResponse.json(
+        {
+          success: false,
+          code: 'DUPLICATE_CHALLAN_NUMBER',
+          message: 'This Challan Number already exists. Please enter a unique Challan Number.',
+        },
+        { status: 409 }
+      );
+    }
     return NextResponse.json(
       { success: false, code: 'SERVER_ERROR', message: error.message || 'Failed to update challan.' },
       { status: 500 }
@@ -734,6 +649,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const challanNo = Number(resolvedParams.id);
@@ -747,7 +665,7 @@ export async function DELETE(request, { params }) {
 
     // Verify challan exists
     const existingRows = await query(
-      `SELECT challan_no, payment_id, customer_name FROM \`challan\` WHERE challan_no = ? AND company_id = ? LIMIT 1`,
+      `SELECT id, payment_id, customer_name FROM \`challan\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [challanNo, companyId]
     );
 
@@ -764,17 +682,17 @@ export async function DELETE(request, { params }) {
     await withTransaction(async (conn) => {
       // 1. Delete associated items from both challan_items and return_items
       await conn.execute(
-        `DELETE FROM \`challan_items\` WHERE challan_no = ? AND company_id = ?`,
+        `DELETE FROM \`challan_items\` WHERE challan_id = ? AND company_id = ?`,
         [challanNo, companyId]
       );
       await conn.execute(
-        `DELETE FROM \`return_items\` WHERE challan_no = ? AND company_id = ?`,
+        `DELETE FROM \`return_items\` WHERE challan_id = ? AND company_id = ?`,
         [String(challanNo), companyId]
       );
 
       // 2. Delete challan
       await conn.execute(
-        `DELETE FROM \`challan\` WHERE challan_no = ? AND company_id = ?`,
+        `DELETE FROM \`challan\` WHERE id = ? AND company_id = ?`,
         [challanNo, companyId]
       );
 
@@ -782,6 +700,14 @@ export async function DELETE(request, { params }) {
       if (linkedPaymentId) {
         await deletePaymentRecord(linkedPaymentId, companyId, conn);
       }
+
+      await logAuditTrail({
+        tableName: 'challan',
+        rowId: challanNo,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     return NextResponse.json({

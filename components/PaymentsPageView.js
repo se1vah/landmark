@@ -2,12 +2,15 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import ToastNotification from '@/components/ToastNotification';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function PaymentsPageView() {
   const [payments, setPayments] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('ALL');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   const [notification, setNotification] = useState(null);
   const showToast = (message, type = 'success') => {
@@ -79,7 +82,7 @@ export default function PaymentsPageView() {
       const cat = (item.category || '').toLowerCase();
       const amt = String(item.amount || '').toLowerCase();
       const cName = (item.challan_customer_name || '').toLowerCase();
-      const cNo = String(item.challan_no || '').toLowerCase();
+      const cNo = String(item.challan_id || '').toLowerCase();
       return (
         pId.includes(q) ||
         cat.includes(q) ||
@@ -90,30 +93,60 @@ export default function PaymentsPageView() {
     });
   }, [payments, search, categoryFilter]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, categoryFilter, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredPayments.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedPayments = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredPayments.slice(start, start + pageSize);
+  }, [filteredPayments, safeCurrentPage, pageSize]);
+
   return (
     <div className="ps-management-container">
       {/* Toast Notification */}
       <ToastNotification notification={notification} onClose={() => setNotification(null)} />
 
       <section className="ps-table-section">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
-                <line x1="1" y1="10" x2="23" y2="10" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <rect x="1" y="4" width="22" height="16" rx="2" ry="2" />
+                    <line x1="1" y1="10" x2="23" y2="10" />
+                  </svg>
+                </div>
+                <h2 className="ps-section-title">
+                  <span>Payments</span>
+                  <span className="saas-count-pill">{payments.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Track customer payments received, challan advance receipts, and vendor payouts.
+              </p>
             </div>
-            <h2 className="ps-section-title">
-              Payments ({payments.length})
-            </h2>
+
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <select
+                className="um-form-input no-icon"
+                style={{ width: 155, height: 36, fontSize: '0.84rem', padding: '0 10px', background: '#ffffff' }}
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                aria-label="Filter by Category"
+              >
+                <option value="ALL">All Categories</option>
+                <option value="Received">Received</option>
+                <option value="Send">Send</option>
+              </select>
+            </div>
           </div>
 
-          <p className="ps-instruction-text">
-            Track customer payments received, challan advance receipts, and vendor payouts.
-          </p>
-
-          <div className="ps-toolbar-row">
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -142,22 +175,26 @@ export default function PaymentsPageView() {
               )}
             </div>
 
-            <div style={{ display: 'flex', gap: 10, alignItems: 'center' }}>
-              <select
-                className="um-form-input no-icon"
-                style={{ width: 140, height: 40, fontSize: '0.86rem' }}
-                value={categoryFilter}
-                onChange={(e) => setCategoryFilter(e.target.value)}
-              >
-                <option value="ALL">All Categories</option>
-                <option value="Received">Received</option>
-                <option value="Send">Send</option>
-              </select>
-            </div>
+            <button
+              type="button"
+              className="saas-reset-btn"
+              onClick={() => {
+                setSearch('');
+                setCategoryFilter('ALL');
+              }}
+              disabled={!search && categoryFilter === 'ALL'}
+              title="Reset filters"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              <span>Reset</span>
+            </button>
           </div>
         </div>
 
-        <div className="ps-fixed-table-card" style={{ height: 'auto', minHeight: '400px' }}>
+        <div className="ps-fixed-table-card">
           {loading ? (
             <div className="um-loading-state">
               <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
@@ -172,79 +209,130 @@ export default function PaymentsPageView() {
                 </svg>
               </div>
               <h3 className="um-empty-title">
-                {search ? 'No payments match your search' : 'No payments recorded yet'}
+                {search || categoryFilter !== 'ALL' ? 'No payments match your filter' : 'No payments recorded yet'}
               </h3>
               <p className="um-empty-desc">
-                {search
-                  ? `No payment records found matching "${search}".`
+                {search || categoryFilter !== 'ALL'
+                  ? 'Try adjusting your search or category filter.'
                   : 'Payments will appear here when created through delivery challan advance payments.'}
               </p>
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 120 }}>Payment ID</th>
-                    <th style={{ width: 180 }}>Date &amp; Time</th>
-                    <th style={{ width: 150 }}>Category</th>
-                    <th style={{ textAlign: 'right', width: 160 }}>Amount</th>
-                    <th>Linked Reference</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredPayments.map((p) => (
-                    <tr key={p.id} className="ps-table-row">
-                      <td>
-                        <span className="challan-number-badge" style={{ color: '#475569', background: '#f8fafc', borderColor: '#e2e8f0' }}>
-                          {p.id}
-                        </span>
-                      </td>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 120 }}>Payment ID</th>
+                        <th style={{ width: 150 }}>Category</th>
+                        <th style={{ textAlign: 'right', width: 160 }}>Amount</th>
+                        <th>Linked Reference</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedPayments.map((p) => (
+                        <tr key={p.id} className="ps-table-row">
+                          <td>
+                            <span className="challan-number-badge" style={{ color: '#475569', background: '#f8fafc', borderColor: '#e2e8f0' }}>
+                              {p.id}
+                            </span>
+                          </td>
 
-                      <td>
-                        <span className="ps-info-text" style={{ fontSize: '0.84rem' }}>
-                          {formatDateTime(p.created_at)}
-                        </span>
-                      </td>
+                          <td>
+                            <span
+                              className={`ps-tag ${p.category === 'Received' ? 'tag-registered' : 'tag-unregistered'}`}
+                              style={{
+                                background: p.category === 'Received' ? '#ecfdf5' : '#fff1f2',
+                                color: p.category === 'Received' ? '#047857' : '#be123c',
+                                borderColor: p.category === 'Received' ? '#a7f3d0' : '#fecdd3',
+                              }}
+                            >
+                              {p.category}
+                            </span>
+                          </td>
 
-                      <td>
+                          <td style={{ textAlign: 'right' }}>
+                            <span style={{ fontWeight: 700, fontFamily: 'monospace, var(--font-sans)', color: p.category === 'Received' ? '#047857' : '#be123c' }}>
+                              {formatCurrency(p.amount)}
+                            </span>
+                          </td>
+
+                          <td>
+                            {p.challan_id ? (
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                                <span className="challan-number-badge" style={{ fontSize: '0.78rem', padding: '1px 6px' }}>
+                                  Challan {p.challan_id}
+                                </span>
+                                <span style={{ fontSize: '0.84rem', color: '#64748b' }}>
+                                  ({p.challan_customer_name})
+                                </span>
+                              </div>
+                            ) : (
+                              <span className="text-muted" style={{ fontSize: '0.84rem' }}>Direct Payment</span>
+                            )}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedPayments.map((p) => (
+                  <div key={`mobile-payment-${p.id}`} className="saas-mobile-card">
+                    <div className="saas-mobile-card-top">
+                      <span className="saas-mobile-id-badge">Payment #{p.id}</span>
+                      <span
+                        className={`ps-tag ${p.category === 'Received' ? 'tag-registered' : 'tag-unregistered'}`}
+                        style={{
+                          background: p.category === 'Received' ? '#ecfdf5' : '#fff1f2',
+                          color: p.category === 'Received' ? '#047857' : '#be123c',
+                          borderColor: p.category === 'Received' ? '#a7f3d0' : '#fecdd3',
+                          padding: '2px 9px',
+                          borderRadius: 9999,
+                        }}
+                      >
+                        {p.category}
+                      </span>
+                    </div>
+
+                    <div className="saas-mobile-card-lines">
+                      <div className="saas-mobile-card-line">
+                        {p.challan_id ? (
+                          <span>
+                            <strong>Challan {p.challan_id}</strong> · {p.challan_customer_name}
+                          </span>
+                        ) : (
+                          <span style={{ color: '#64748b' }}>Direct Payment</span>
+                        )}
+                      </div>
+
+                      <div className="saas-mobile-card-footer">
+                        <span style={{ fontSize: '0.76rem', color: '#64748b' }}>Amount</span>
                         <span
-                          className={`ps-tag ${p.category === 'Received' ? 'tag-registered' : 'tag-unregistered'}`}
-                          style={{
-                            background: p.category === 'Received' ? '#ecfdf5' : '#fff1f2',
-                            color: p.category === 'Received' ? '#047857' : '#be123c',
-                            borderColor: p.category === 'Received' ? '#a7f3d0' : '#fecdd3',
-                          }}
+                          className="saas-mobile-amount"
+                          style={{ color: p.category === 'Received' ? '#047857' : '#be123c' }}
                         >
-                          {p.category}
-                        </span>
-                      </td>
-
-                      <td style={{ textAlign: 'right' }}>
-                        <span style={{ fontWeight: 700, fontFamily: 'monospace, var(--font-sans)', color: p.category === 'Received' ? '#047857' : '#be123c' }}>
                           {formatCurrency(p.amount)}
                         </span>
-                      </td>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
 
-                      <td>
-                        {p.challan_no ? (
-                          <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                            <span className="challan-number-badge" style={{ fontSize: '0.78rem', padding: '1px 6px' }}>
-                              Challan {p.challan_no}
-                            </span>
-                            <span style={{ fontSize: '0.84rem', color: '#64748b' }}>
-                              ({p.challan_customer_name})
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-muted" style={{ fontSize: '0.84rem' }}>Direct Payment</span>
-                        )}
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+              <TablePaginationBar
+                totalItems={filteredPayments.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="payments"
+              />
+            </>
           )}
         </div>
       </section>

@@ -1,6 +1,10 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
+import { toMySqlDateTime } from '@/lib/dateTime';
+import { calculateTaxableAmount } from '@/lib/quotations';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/quotations
@@ -25,7 +29,7 @@ export async function GET(request) {
 
     let sql = `
       SELECT 
-        q.quotation_number,
+        q.id,
         q.party_id,
         q.site_id,
         q.date,
@@ -38,13 +42,11 @@ export async function GET(request) {
         q.total_deposite_amount,
         q.notes,
         q.company_id,
-        q.created_at,
-        q.updated_at,
         COALESCE(COUNT(qi.id), 0) AS items_count,
         COALESCE(SUM(qi.amount), 0) AS total_items_amount
       FROM \`quotation\` q
       LEFT JOIN \`quotation_items\` qi 
-        ON qi.quotation_number = q.quotation_number AND qi.company_id = q.company_id
+        ON qi.quotation_id = q.id AND qi.company_id = q.company_id
       WHERE q.company_id = ?
     `;
 
@@ -68,7 +70,7 @@ export async function GET(request) {
 
     if (searchQuery) {
       sql += ` AND (
-        CAST(q.quotation_number AS CHAR) LIKE ? OR
+        CAST(q.id AS CHAR) LIKE ? OR
         q.customer_name LIKE ? OR
         q.project_name LIKE ? OR
         q.site_address LIKE ? OR
@@ -78,16 +80,17 @@ export async function GET(request) {
       params.push(pattern, pattern, pattern, pattern, pattern);
     }
 
-    sql += ` GROUP BY q.quotation_number ORDER BY q.quotation_number ASC`;
+    sql += ` GROUP BY q.id ORDER BY q.id ASC`;
 
     const rows = await query(sql, params);
 
-    // Provide total_deposit_amount alias for consistency and ensure party_id & site_id are present
+    // Provide total_deposit_amount alias and computed taxable_amount for consistency
     const quotations = (rows || []).map((row) => ({
       ...row,
       party_id: row.party_id,
       site_id: row.site_id,
       total_deposit_amount: row.total_deposite_amount,
+      taxable_amount: calculateTaxableAmount(row),
     }));
 
     return NextResponse.json({
@@ -116,6 +119,9 @@ export async function POST(request) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
 
@@ -260,13 +266,7 @@ export async function POST(request) {
     ) || 0.00;
 
     // Optional custom date or default to current date
-    let quotationDate = null;
-    if (body.date) {
-      const parsedDate = new Date(body.date);
-      if (!isNaN(parsedDate.getTime())) {
-        quotationDate = parsedDate.toISOString().slice(0, 19).replace('T', ' ');
-      }
-    }
+    const quotationDate = body.date ? toMySqlDateTime(body.date) : null;
 
     // Validate Items
     const rawItems = Array.isArray(body.items) ? body.items : [];
@@ -346,10 +346,10 @@ export async function POST(request) {
         );
       }
 
-      // Calculate Amount = qty × rate
+      // Calculate Amount = qty × rate × days
       const amount = item.amount !== undefined && !isNaN(parseFloat(item.amount))
         ? parseFloat(parseFloat(item.amount).toFixed(2))
-        : parseFloat((qty * rate).toFixed(2));
+        : parseFloat((qty * rate * days).toFixed(2));
       const remarks = item.remarks ? String(item.remarks).trim() : null;
 
       validatedItems.push({
@@ -389,16 +389,16 @@ export async function POST(request) {
       if (quotationDate) qParams.push(quotationDate);
 
       const [quotationInsert] = await conn.execute(insertQSql, qParams);
-      const quotationNumber = quotationInsert.insertId;
+      const quotationId = quotationInsert.insertId;
 
       // 2. Insert Quotation Items
       for (const item of validatedItems) {
         await conn.execute(
           `INSERT INTO \`quotation_items\` 
-            (quotation_number, material_id, company_id, qty, rate, days, amount, remarks)
+            (quotation_id, material_id, company_id, qty, rate, days, amount, remarks)
            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
           [
-            quotationNumber,
+            quotationId,
             item.material_id,
             companyId,
             item.qty,
@@ -410,12 +410,20 @@ export async function POST(request) {
         );
       }
 
-      return quotationNumber;
+      await logAuditTrail({
+        tableName: 'quotation',
+        rowId: quotationId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
+
+      return quotationId;
     });
 
     // Fetch newly created quotation with full details
     const [createdQuotation] = await query(
-      `SELECT * FROM \`quotation\` WHERE quotation_number = ? AND company_id = ? LIMIT 1`,
+      `SELECT * FROM \`quotation\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [result, companyId]
     );
 
@@ -423,7 +431,7 @@ export async function POST(request) {
       `SELECT qi.*, m.material_name 
        FROM \`quotation_items\` qi
        JOIN \`material\` m ON m.id = qi.material_id AND m.company_id = qi.company_id
-       WHERE qi.quotation_number = ? AND qi.company_id = ?
+       WHERE qi.quotation_id = ? AND qi.company_id = ?
        ORDER BY qi.id ASC`,
       [result, companyId]
     );

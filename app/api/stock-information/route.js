@@ -1,11 +1,18 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
+import {
+  validateStockPartyInput,
+  resolveOrCreateStockParty,
+  fetchJoinedPartyPurchased,
+} from '@/lib/stockInformation';
+import { requireActionPermission } from '@/lib/permissions';
+import { resolveAuditActor, logAuditEntries } from '@/lib/auditTrail';
 
 /**
  * GET /api/stock-information
  * Fetches purchased stock records belonging to the logged-in company,
- * grouped by Party Name with SUM(qty) aggregated per material.
+ * grouped by Party (party_id) with SUM(qty) aggregated per material.
  * Original individual purchase records in party_purchased and party_purchased_materials remain untouched.
  */
 export async function GET(request) {
@@ -26,14 +33,14 @@ export async function GET(request) {
     const partySql = `
       SELECT 
         pp.id,
-        pp.party_name,
+        pp.party_id,
+        COALESCE(NULLIF(TRIM(p.party_name), ''), 'Unnamed Party') AS party_name,
         pp.contact,
         pp.advance_paid,
         pp.remarks,
-        pp.company_id,
-        pp.created_at,
-        pp.updated_at
+        pp.company_id
       FROM \`party_purchased\` pp
+      LEFT JOIN \`parties\` p ON p.id = pp.party_id AND p.company_id = pp.company_id
       WHERE pp.company_id = ?
       ORDER BY pp.id ASC
     `;
@@ -46,19 +53,21 @@ export async function GET(request) {
       });
     }
 
-    // 2. Fetch summed material quantities grouped by party_purchased_id, party_name, material_id, material_name
+    // 2. Fetch summed material quantities grouped by party_purchased_id, party_id, material_id, material_name
     const materialItems = await query(
       `SELECT 
         ppm.party_purchased_id,
-        pp.party_name,
+        pp.party_id,
+        COALESCE(NULLIF(TRIM(p.party_name), ''), 'Unnamed Party') AS party_name,
         ppm.material_id,
         m.material_name,
         SUM(ppm.qty) AS qty
        FROM \`party_purchased_materials\` ppm
        INNER JOIN \`party_purchased\` pp ON pp.id = ppm.party_purchased_id AND pp.company_id = ppm.company_id
+       LEFT JOIN \`parties\` p ON p.id = pp.party_id AND p.company_id = pp.company_id
        INNER JOIN \`material\` m ON m.id = ppm.material_id AND m.company_id = ppm.company_id
        WHERE ppm.company_id = ?
-       GROUP BY ppm.party_purchased_id, pp.party_name, ppm.material_id, m.material_name
+       GROUP BY ppm.party_purchased_id, pp.party_id, p.party_name, ppm.material_id, m.material_name
        ORDER BY ppm.party_purchased_id ASC, ppm.material_id ASC`,
       [companyId]
     );
@@ -77,13 +86,14 @@ export async function GET(request) {
       });
     });
 
-    // 3. Aggregate across all purchase records sharing the same Party Name (case-insensitive, trimmed)
+    // 3. Aggregate across all purchase records sharing the same Party ID
     const partyGroupsMap = new Map();
     const partyGroups = [];
 
     partyRows.forEach((row) => {
+      const parsedPartyId = row.party_id ? Number(row.party_id) : null;
       const displayName = (row.party_name || '').trim() || 'Unnamed Party';
-      const groupKey = displayName.toLowerCase();
+      const groupKey = parsedPartyId ? `party-${parsedPartyId}` : `unlinked-${row.id}`;
 
       const purchaseMats = itemsByPurchaseId.get(row.id) || [];
       const purchaseTotalQty = purchaseMats.reduce((sum, m) => sum + m.qty, 0);
@@ -92,13 +102,12 @@ export async function GET(request) {
       if (!group) {
         group = {
           id: row.id, // First purchase ID as stable primary row key
+          party_id: parsedPartyId,
           party_name: displayName,
           contactList: [],
           advance_paid: 0,
           remarksList: [],
           company_id: row.company_id,
-          created_at: row.created_at,
-          updated_at: row.updated_at,
           record_ids: [],
           entries_count: 0,
           quantitiesByMaterialId: {},
@@ -113,10 +122,6 @@ export async function GET(request) {
       group.record_ids.push(row.id);
       group.entries_count += 1;
       group.advance_paid += parseFloat(row.advance_paid) || 0;
-
-      if (row.updated_at && (!group.updated_at || new Date(row.updated_at) > new Date(group.updated_at))) {
-        group.updated_at = row.updated_at;
-      }
 
       const trimmedContact = (row.contact || '').trim();
       if (trimmedContact && !group.contactList.includes(trimmedContact)) {
@@ -137,11 +142,11 @@ export async function GET(request) {
 
       group.purchases.push({
         id: row.id,
-        party_name: row.party_name,
+        party_id: row.party_id ? Number(row.party_id) : null,
+        party_name: (row.party_name || '').trim() || 'Unnamed Party',
         contact: row.contact,
         advance_paid: parseFloat(row.advance_paid) || 0,
         remarks: row.remarks,
-        created_at: row.created_at,
         materials: purchaseMats,
         total_qty: purchaseTotalQty,
       });
@@ -156,13 +161,12 @@ export async function GET(request) {
 
       return {
         id: group.id,
+        party_id: group.party_id,
         party_name: group.party_name,
         contact: group.contactList.join(', ') || null,
         advance_paid: group.advance_paid,
         remarks: group.remarksList.join(' | ') || null,
         company_id: group.company_id,
-        created_at: group.created_at,
-        updated_at: group.updated_at,
         record_ids: group.record_ids,
         entries_count: group.entries_count,
         materials: aggregatedMaterials,
@@ -214,6 +218,9 @@ export async function POST(request) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
 
     let body;
@@ -226,17 +233,11 @@ export async function POST(request) {
       );
     }
 
-    // 1. Validate Party Name
-    const partyName = body.party_name ? String(body.party_name).trim() : '';
-    if (!partyName) {
+    // 1. Validate Party ID or Party Name
+    const partyInput = validateStockPartyInput(body);
+    if (partyInput.error) {
       return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', message: 'Party Name is required.' },
-        { status: 400 }
-      );
-    }
-    if (partyName.length > 255) {
-      return NextResponse.json(
-        { success: false, code: 'VALIDATION_ERROR', message: 'Party Name cannot exceed 255 characters.' },
+        { success: false, ...partyInput.error },
         { status: 400 }
       );
     }
@@ -342,35 +343,48 @@ export async function POST(request) {
 
     // 4. Save inside a database transaction
     const insertedId = await withTransaction(async (conn) => {
+      const createdBy = await resolveAuditActor(sessionUser, conn);
+      const { partyId } = await resolveOrCreateStockParty(conn, {
+        companyId,
+        partyInput,
+        contact,
+        createdBy,
+        sessionUser,
+      });
+
       const [partyInsert] = await conn.execute(
         `INSERT INTO \`party_purchased\` (
-          party_name, contact, advance_paid, remarks, company_id
+          party_id, contact, advance_paid, remarks, company_id
         ) VALUES (?, ?, ?, ?, ?)`,
-        [partyName, contact, advancePaid, remarks, companyId]
+        [partyId, contact, advancePaid, remarks, companyId]
       );
 
       const partyPurchasedId = partyInsert.insertId;
+      const auditEntries = [
+        { tableName: 'party_purchased', rowId: partyPurchasedId, action: 'Create' },
+      ];
 
       for (const it of validatedItems) {
-        await conn.execute(
+        const [itemInsert] = await conn.execute(
           `INSERT INTO \`party_purchased_materials\` (
             company_id, party_purchased_id, material_id, qty
           ) VALUES (?, ?, ?, ?)`,
           [companyId, partyPurchasedId, it.material_id, it.qty]
         );
+        auditEntries.push({
+          tableName: 'party_purchased_materials',
+          rowId: itemInsert.insertId,
+          action: 'Create',
+        });
       }
+
+      await logAuditEntries(auditEntries, { createdBy, connection: conn });
 
       return partyPurchasedId;
     });
 
-    // 5. Fetch newly created record for response
-    const [createdParty] = await query(
-      `SELECT id, party_name, contact, advance_paid, remarks, company_id, created_at, updated_at
-       FROM \`party_purchased\`
-       WHERE id = ? AND company_id = ?
-       LIMIT 1`,
-      [insertedId, companyId]
-    );
+    // 5. Fetch newly created record joined with Party Name for response
+    const createdParty = await fetchJoinedPartyPurchased(query, insertedId, companyId);
 
     const createdMaterials = await query(
       `SELECT ppm.id, ppm.material_id, ppm.qty, m.material_name
@@ -400,9 +414,14 @@ export async function POST(request) {
     );
   } catch (error) {
     console.error('POST /api/stock-information error:', error);
+    const status = error.status === 400 ? 400 : 500;
     return NextResponse.json(
-      { success: false, code: 'SERVER_ERROR', message: error.message || 'Failed to save stock record.' },
-      { status: 500 }
+      {
+        success: false,
+        code: error.code || (status === 400 ? 'VALIDATION_ERROR' : 'SERVER_ERROR'),
+        message: error.message || 'Failed to save stock record.',
+      },
+      { status }
     );
   }
 }

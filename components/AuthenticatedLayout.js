@@ -1,8 +1,11 @@
 import { redirect } from 'next/navigation';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { buildPermissionState } from '@/lib/permissionUtils';
 import Header from '@/components/Header';
 import Sidebar from '@/components/Sidebar';
+import AuthenticatedShell from '@/components/AuthenticatedShell';
+import { PermissionProvider } from '@/components/PermissionContext';
 
 export default async function AuthenticatedLayout({ children }) {
   const sessionUser = await getCurrentCompany();
@@ -16,7 +19,8 @@ export default async function AuthenticatedLayout({ children }) {
   try {
     if (sessionUser.type === 'staff') {
       rows = await query(
-        `SELECT u.id, u.name, u.status, c.company_name, c.status AS company_status, c.company_logo 
+        `SELECT u.id, u.name, u.status, u.create_access, u.edit_access, u.delete_access,
+                c.company_name, c.status AS company_status, c.company_logo 
          FROM \`user\` u 
          INNER JOIN \`company\` c ON u.company_id = c.id 
          WHERE u.id = ? LIMIT 1`,
@@ -45,21 +49,20 @@ export default async function AuthenticatedLayout({ children }) {
   const userName = userType === 'staff'
     ? (rows[0]?.name || sessionUser.name || 'Staff')
     : companyName;
+  const initialPermissions = userType === 'staff'
+    ? buildPermissionState(rows[0], false)
+    : buildPermissionState(null, true);
 
   return (
-    <div className="authenticated-layout">
-      <Header
+    <PermissionProvider initialPermissions={initialPermissions}>
+      <AuthenticatedShell
         companyName={companyName}
         companyLogo={companyLogo}
         userName={userName}
         userType={userType}
-      />
-      <div className="authenticated-content-wrapper">
-        <Sidebar userType={userType} />
-        <main className="authenticated-main-content">
-          {children}
-        </main>
-      </div>
-    </div>
+      >
+        {children}
+      </AuthenticatedShell>
+    </PermissionProvider>
   );
 }

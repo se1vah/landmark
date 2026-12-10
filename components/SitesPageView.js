@@ -11,12 +11,17 @@ import {
   getGstinCodeByState,
   validateGstinStateCode,
 } from '@/lib/gstinStateCodes';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function SitesPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   const [sites, setSites] = useState([]);
   const [parties, setParties] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // Notification Toast
   const [notification, setNotification] = useState(null);
@@ -41,7 +46,6 @@ export default function SitesPageView() {
     place: '',
     state: 'Tamil Nadu',
     pincode: '',
-    bill_type: 'Per Piece Only',
     opening_balance: '0.00',
     tax_type: 'none',
     gst_rate: '',
@@ -205,12 +209,22 @@ export default function SitesPageView() {
         s.place?.toLowerCase().includes(q) ||
         s.state?.toLowerCase().includes(q) ||
         s.pincode?.includes(q) ||
-        s.bill_type?.toLowerCase().includes(q) ||
         s.ship_to_gstin?.toLowerCase().includes(q) ||
         s.notes?.toLowerCase().includes(q)
       );
     });
   }, [sites, search]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredSites.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedSites = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredSites.slice(start, start + pageSize);
+  }, [filteredSites, safeCurrentPage, pageSize]);
 
   // Validation
   const validateSiteForm = () => {
@@ -269,6 +283,7 @@ export default function SitesPageView() {
 
   // Create
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     const defaultState = resolveIndianState(companyState);
     setSiteForm({
       ...initialForm,
@@ -311,6 +326,7 @@ export default function SitesPageView() {
 
   // Edit
   const handleOpenEdit = (site) => {
+    if (!canEdit) return;
     setActiveSite(site);
     let taxType = 'none';
     if (site.SGST_CGST) taxType = 'sgst_cgst';
@@ -323,7 +339,6 @@ export default function SitesPageView() {
       place: site.place || '',
       state: resolveIndianState(site.state || effectiveCompanyState),
       pincode: site.pincode || '',
-      bill_type: site.bill_type || 'Per Piece Only',
       opening_balance: String(site.opening_balance ?? '0.00'),
       tax_type: taxType,
       gst_rate: site.gst_rate !== null && site.gst_rate !== undefined ? String(site.gst_rate) : '',
@@ -363,6 +378,7 @@ export default function SitesPageView() {
 
   // Delete
   const handleOpenDelete = (site) => {
+    if (!canDelete) return;
     setActiveSite(site);
     setIsDeleteOpen(true);
   };
@@ -425,21 +441,41 @@ export default function SitesPageView() {
       <ToastNotification notification={notification} onClose={() => setNotification(null)} />
 
       <section className="ps-table-section" aria-labelledby="sites-page-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge badge-sites">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                <polyline points="9 22 9 12 15 12 15 22" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge badge-sites">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                    <polyline points="9 22 9 12 15 12 15 22" />
+                  </svg>
+                </div>
+                <h2 id="sites-page-heading" className="ps-section-title">
+                  <span>Sites</span>
+                  <span className="saas-count-pill">{sites.length}</span>
+                </h2>
+              </div>
             </div>
-            <h2 id="sites-page-heading" className="ps-section-title">
-              Sites ({sites.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreate}
+                id="create-site-page-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Site</span>
+              </button>
+            )}
           </div>
 
-          {/* Horizontal Search Input + Create Site Button */}
-          <div className="ps-toolbar-row">
+          {/* Horizontal Search Input + Reset */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -474,20 +510,21 @@ export default function SitesPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreate}
-              id="create-site-page-btn"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Site</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
-        {/* Sites Table Card with fixed height ~50% page height & internal vertical scroll */}
+        {/* Sites Table Card */}
         <div className="ps-fixed-table-card">
           {loading ? (
             <div className="um-loading-state">
@@ -510,7 +547,7 @@ export default function SitesPageView() {
                   ? `No site records matching "${search}". Try a different keyword.`
                   : 'Start by creating your first site using the "Create Site" button above.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreate}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -521,70 +558,127 @@ export default function SitesPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="sites-page-data-table">
-                <thead>
-                  <tr>
-                    <th>Party Name</th>
-                    <th>Site Address</th>
-                    <th>Place &amp; State</th>
-                    <th>Bill Type</th>
-                    <th>Opening Balance</th>
-                    <th>Tax Config</th>
-                    <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSites.map((site) => (
-                    <tr key={site.id} id={`sites-page-row-${site.id}`}>
-                      {/* Party */}
-                      <td>
-                        <span className="ps-party-name" style={{ color: 'var(--primary-700)' }}>
-                          {site.party_name || '—'}
-                        </span>
-                      </td>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="sites-page-data-table">
+                    <thead>
+                      <tr>
+                        <th>Party Name</th>
+                        <th>Site Address</th>
+                        <th>Place &amp; State</th>
+                        <th>Opening Balance</th>
+                        <th>Tax Config</th>
+                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedSites.map((site) => (
+                        <tr key={site.id} id={`sites-page-row-${site.id}`}>
+                          <td>
+                            <span className="ps-party-name" style={{ color: 'var(--primary-700)' }}>
+                              {site.party_name || '—'}
+                            </span>
+                          </td>
 
-                      {/* Address */}
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name">{site.site_address1}</span>
-                          {site.site_address_line2 && (
-                            <span className="ps-address-sub">{site.site_address_line2}</span>
-                          )}
-                        </div>
-                      </td>
+                          <td>
+                            <div className="ps-name-cell">
+                              <span className="ps-party-name">{site.site_address1}</span>
+                              {site.site_address_line2 && (
+                                <span className="ps-address-sub">{site.site_address_line2}</span>
+                              )}
+                            </div>
+                          </td>
 
-                      {/* Place & State */}
-                      <td>
-                        <div className="ps-location-cell">
-                          <span className="ps-place-text">
-                            {site.place || '—'}
-                            {site.pincode ? ` - ${site.pincode}` : ''}
-                          </span>
-                          <span className="ps-state-text">{site.state || ''}</span>
-                        </div>
-                      </td>
+                          <td>
+                            <div className="ps-location-cell">
+                              <span className="ps-place-text">
+                                {site.place || '—'}
+                                {site.pincode ? ` - ${site.pincode}` : ''}
+                              </span>
+                              <span className="ps-state-text">{site.state || ''}</span>
+                            </div>
+                          </td>
 
-                      {/* Bill Type */}
-                      <td>
-                        <span
-                          className={`ps-badge ${
-                            site.bill_type === 'Per Month Only' ? 'badge-per-month' : 'badge-per-piece'
-                          }`}
-                        >
-                          {site.bill_type}
-                        </span>
-                      </td>
+                          <td>
+                            <span className="ps-balance-text">
+                              {formatCurrency(site.opening_balance)}
+                            </span>
+                          </td>
 
-                      {/* Opening Balance */}
-                      <td>
-                        <span className="ps-balance-text">
-                          {formatCurrency(site.opening_balance)}
-                        </span>
-                      </td>
+                          <td>
+                            {site.SGST_CGST ? (
+                              <span className="ps-tax-pill pill-sgst">
+                                SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
+                              </span>
+                            ) : site.IGST ? (
+                              <span className="ps-tax-pill pill-igst">
+                                IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
+                              </span>
+                            ) : (
+                              <span className="ps-tax-pill pill-exempt">Exempt</span>
+                            )}
+                          </td>
 
-                      {/* Tax Details */}
-                      <td>
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn view-btn"
+                                title={`View site ${site.site_address1}`}
+                                onClick={() => handleOpenView(site)}
+                                id={`view-site-page-${site.id}`}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </svg>
+                              </button>
+
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title={`Edit site ${site.site_address1}`}
+                                  onClick={() => handleOpenEdit(site)}
+                                  id={`edit-site-page-${site.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete site ${site.site_address1}`}
+                                  onClick={() => handleOpenDelete(site)}
+                                  id={`delete-site-page-${site.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M3 6h18" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedSites.map((site) => (
+                  <div key={`mobile-site-page-${site.id}`} className="saas-mobile-card">
+                    <div className="saas-mobile-card-top">
+                      <div>
                         {site.SGST_CGST ? (
                           <span className="ps-tax-pill pill-sgst">
                             SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
@@ -596,65 +690,82 @@ export default function SitesPageView() {
                         ) : (
                           <span className="ps-tax-pill pill-exempt">Exempt</span>
                         )}
-                      </td>
+                      </div>
 
-                      {/* Actions */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                          <button
-                            type="button"
-                            className="um-action-btn view-btn"
-                            title={`View site ${site.site_address1}`}
-                            onClick={() => handleOpenView(site)}
-                            id={`view-site-page-${site.id}`}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                              <circle cx="12" cy="12" r="3" />
-                            </svg>
-                          </button>
-
+                      <div className="saas-mobile-card-actions">
+                        <button
+                          type="button"
+                          className="um-action-btn view-btn"
+                          title={`View site ${site.site_address1}`}
+                          onClick={() => handleOpenView(site)}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </svg>
+                        </button>
+                        {canEdit && (
                           <button
                             type="button"
                             className="um-action-btn edit-btn"
                             title={`Edit site ${site.site_address1}`}
                             onClick={() => handleOpenEdit(site)}
-                            id={`edit-site-page-${site.id}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                             </svg>
                           </button>
-
+                        )}
+                        {canDelete && (
                           <button
                             type="button"
                             className="um-action-btn delete-btn"
                             title={`Delete site ${site.site_address1}`}
                             onClick={() => handleOpenDelete(site)}
-                            id={`delete-site-page-${site.id}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M3 6h18" />
                               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                             </svg>
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                        )}
+                      </div>
+                    </div>
 
-          {/* Footer */}
-          {!loading && filteredSites.length > 0 && (
-            <div className="um-table-footer">
-              <div>
-                Showing <strong>{filteredSites.length}</strong> of <strong>{sites.length}</strong> sites
+                    <div className="saas-mobile-card-lines">
+                      <div className="saas-mobile-card-line" style={{ fontWeight: 700, color: '#1d4ed8' }}>
+                        {site.party_name || '—'}
+                      </div>
+                      <div className="saas-mobile-card-line" style={{ fontWeight: 600, color: '#0f172a' }}>
+                        <span>
+                          {site.site_address1}
+                          {site.site_address_line2 ? `, ${site.site_address_line2}` : ''}
+                        </span>
+                      </div>
+                      <div className="saas-mobile-card-line" style={{ fontSize: '0.8rem', color: '#475569' }}>
+                        <span>
+                          {site.place || '—'}{site.pincode ? ` - ${site.pincode}` : ''}{site.state ? `, ${site.state}` : ''}
+                        </span>
+                      </div>
+                      <div className="saas-mobile-card-footer">
+                        <span style={{ fontSize: '0.76rem', color: '#64748b' }}>Opening Balance</span>
+                        <span className="saas-mobile-amount">{formatCurrency(site.opening_balance)}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
+
+              <TablePaginationBar
+                totalItems={filteredSites.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="sites"
+              />
+            </>
           )}
         </div>
       </section>
@@ -789,32 +900,6 @@ export default function SitesPageView() {
                     placeholder="0.00"
                   />
                   {siteFormErrors.opening_balance && <span className="field-error-text">{siteFormErrors.opening_balance}</span>}
-                </div>
-
-                <div className="form-group">
-                  <label className="form-label">Bill Type</label>
-                  <div className="ps-radio-group">
-                    <label className="ps-radio-label">
-                      <input
-                        type="radio"
-                        name="bill_type"
-                        value="Per Piece Only"
-                        checked={siteForm.bill_type === 'Per Piece Only'}
-                        onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                      />
-                      <span>Per Piece Only</span>
-                    </label>
-                    <label className="ps-radio-label">
-                      <input
-                        type="radio"
-                        name="bill_type"
-                        value="Per Month Only"
-                        checked={siteForm.bill_type === 'Per Month Only'}
-                        onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                      />
-                      <span>Per Month Only</span>
-                    </label>
-                  </div>
                 </div>
 
                 <div className="form-group full-width">
@@ -1095,32 +1180,6 @@ export default function SitesPageView() {
                   {siteFormErrors.opening_balance && <span className="field-error-text">{siteFormErrors.opening_balance}</span>}
                 </div>
 
-                <div className="form-group">
-                  <label className="form-label">Bill Type</label>
-                  <div className="ps-radio-group">
-                    <label className="ps-radio-label">
-                      <input
-                        type="radio"
-                        name="edit_bill_type"
-                        value="Per Piece Only"
-                        checked={siteForm.bill_type === 'Per Piece Only'}
-                        onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                      />
-                      <span>Per Piece Only</span>
-                    </label>
-                    <label className="ps-radio-label">
-                      <input
-                        type="radio"
-                        name="edit_bill_type"
-                        value="Per Month Only"
-                        checked={siteForm.bill_type === 'Per Month Only'}
-                        onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                      />
-                      <span>Per Month Only</span>
-                    </label>
-                  </div>
-                </div>
-
                 <div className="form-group full-width">
                   <label className="form-label">Tax Configuration</label>
                   <div className="ps-radio-group">
@@ -1376,10 +1435,6 @@ export default function SitesPageView() {
                   <span className="ps-view-label">Opening Balance</span>
                   <span className="ps-view-val">{formatCurrency(activeSite.opening_balance)}</span>
                 </div>
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Bill Type</span>
-                  <span className="ps-view-val">{activeSite.bill_type || '—'}</span>
-                </div>
                 <div className="ps-view-item full-width">
                   <span className="ps-view-label">Tax Configuration</span>
                   <span className="ps-view-val">
@@ -1434,14 +1489,6 @@ export default function SitesPageView() {
                     </span>
                   </div>
                 )}
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Created Date</span>
-                  <span className="ps-view-val">{formatDate(activeSite.created_at)}</span>
-                </div>
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Last Updated</span>
-                  <span className="ps-view-val">{formatDate(activeSite.updated_at)}</span>
-                </div>
               </div>
             </div>
 

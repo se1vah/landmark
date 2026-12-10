@@ -4,7 +4,7 @@ import AuthenticatedLayout from '@/components/AuthenticatedLayout';
 import UserManagementView from '@/components/UserManagementView';
 
 export const metadata = {
-  title: 'User Management - Centering Materials Management',
+  title: 'Staff Management - Centering Materials Management',
 };
 
 export default async function UserManagementPage() {

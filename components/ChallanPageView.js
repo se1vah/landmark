@@ -3,6 +3,40 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import ToastNotification from '@/components/ToastNotification';
+import { calculateExcessQty as calcExcessQty } from '@/lib/returnItems';
+import {
+  formatDisplayDateTime,
+  getCurrentLocalDateTime,
+  toDateTimeLocalValue,
+  toMySqlDateTime,
+} from '@/lib/dateTime';
+import { parseOptionalChallanNumber } from '@/lib/challans';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
+
+function getItemExcessQty(it) {
+  if (it.excess_qty !== undefined && it.excess_qty !== null && String(it.excess_qty).trim() !== '') {
+    return Math.max(0, parseInt(it.excess_qty, 10) || 0);
+  }
+  const retQty = parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0;
+  return calcExcessQty(retQty, it.taken_qty);
+}
+
+function buildReturnPayloadItems(itemsList) {
+  return (itemsList || [])
+    .filter((it) => (parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0) > 0)
+    .map((it) => {
+      const retQty = parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0;
+      return {
+        material_id: Number(it.material_id),
+        qty: retQty,
+        return_qty: retQty,
+        scrap_qty: parseInt(it.scrap_qty || 0, 10) || 0,
+        excess_qty: getItemExcessQty(it),
+        remarks: it.remarks ? it.remarks.trim() : null,
+      };
+    });
+}
 
 // ==========================================
 // HELPER COMPONENT: AUTO-RESIZE TEXTAREA FOR REMARKS
@@ -428,12 +462,15 @@ const sanitizeDecimal = (val) => {
 };
 
 export default function ChallanPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: CHALLANS LIST
   // ==========================================
   const [challans, setChallans] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // ==========================================
   // STATE: DROPDOWN DATA
@@ -449,11 +486,14 @@ export default function ChallanPageView() {
   // STATE: PARTIES (FOR CUSTOMER NAME COMBOBOX)
   // ==========================================
   const [partyNames, setPartyNames] = useState([]);
+  const [partyOptions, setPartyOptions] = useState([]);
   const [partiesMap, setPartiesMap] = useState({});
   const [partiesLoading, setPartiesLoading] = useState(false);
   const [comboboxOpen, setComboboxOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const comboboxRef = useRef(null);
+  const selectedPartyIdRef = useRef(null);
+  const customerNameValRef = useRef('');
 
   // ==========================================
   // STATE: SITES (FOR SITE ADDRESS COMBOBOX)
@@ -462,13 +502,6 @@ export default function ChallanPageView() {
   const [siteComboboxOpen, setSiteComboboxOpen] = useState(false);
   const [siteHighlightedIndex, setSiteHighlightedIndex] = useState(-1);
   const siteComboboxRef = useRef(null);
-
-  // ==========================================
-  // STATE: RETURN SELECT SITE COMBOBOX (FOR RETURN MODE)
-  // ==========================================
-  const [returnSiteComboboxOpen, setReturnSiteComboboxOpen] = useState(false);
-  const [returnSiteHighlightedIndex, setReturnSiteHighlightedIndex] = useState(-1);
-  const returnSiteComboboxRef = useRef(null);
 
   // Returnable materials loading state
   const [returnableMaterialsLoading, setReturnableMaterialsLoading] = useState(false);
@@ -508,16 +541,18 @@ export default function ChallanPageView() {
 
   // Form State
   const initialChallanForm = {
-    challan_no: '',
+    id: '',
     challan_type: 'Taken',
     date_and_time: '',
     site_id: '',
     site_address: '',
-    quotation_number: '',
+    quotation_id: '',
+    party_id: null,
     customer_name: '',
     customer_address: '',
     mobile_number: '',
     vehicle_no: '',
+    challan_number: '',
     labour: false,
     oil_cleaning: false,
     advance_payment: '',
@@ -527,7 +562,11 @@ export default function ChallanPageView() {
     id: Date.now() + Math.random(),
     material_id: '',
     material_name: '',
-    qty: '1',
+    qty: null,
+    taken_qty: null,
+    return_qty: null,
+    scrap_qty: null,
+    excess_qty: null,
     remarks: '',
     issue_date: issueDate || '',
   });
@@ -557,36 +596,8 @@ export default function ChallanPageView() {
     }).format(num);
   };
 
-  // Format Date & Time for display
-  const formatDateTime = (isoString) => {
-    if (!isoString) return '—';
-    try {
-      const d = new Date(isoString);
-      if (isNaN(d.getTime())) return isoString;
-      return d.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-    } catch {
-      return isoString;
-    }
-  };
-
-  // Get current local datetime formatted for <input type="datetime-local" />
-  const getCurrentLocalDateTime = () => {
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const y = now.getFullYear();
-    const m = pad(now.getMonth() + 1);
-    const d = pad(now.getDate());
-    const h = pad(now.getHours());
-    const min = pad(now.getMinutes());
-    return `${y}-${m}-${d}T${h}:${min}`;
-  };
+  // Format Date & Time for display without timezone conversion
+  const formatDateTime = formatDisplayDateTime;
 
   // Format Date for display as DD-MM-YYYY (e.g. 10-11-2026)
   const formatDisplayDateDMY = (dateVal) => {
@@ -725,13 +736,12 @@ export default function ChallanPageView() {
       const res = await fetch('/api/parties');
       const data = await res.json();
       if (data.success && Array.isArray(data.parties)) {
-        const names = [];
+        const options = [];
         const map = {};
 
         data.parties.forEach((p) => {
           if (p && p.party_name && p.party_name.trim()) {
             const cleanName = p.party_name.trim();
-            names.push(cleanName);
             const partyObj = {
               id: p.id,
               party_id: p.id,
@@ -743,15 +753,20 @@ export default function ChallanPageView() {
               pincode: p.pincode || '',
               mobile: p.mobile || '',
             };
-            map[cleanName.toLowerCase()] = partyObj;
+            options.push(partyObj);
+            if (!map[cleanName.toLowerCase()]) {
+              map[cleanName.toLowerCase()] = partyObj;
+            }
             map[String(p.id)] = partyObj;
           }
         });
 
-        const uniqueSorted = Array.from(new Set(names)).sort((a, b) =>
-          a.localeCompare(b, undefined, { sensitivity: 'base' })
-        );
-        setPartyNames(uniqueSorted);
+        const sortedOptions = options.sort((a, b) => {
+          const cmp = a.party_name.localeCompare(b.party_name, undefined, { sensitivity: 'base' });
+          return cmp !== 0 ? cmp : (Number(a.id) || 0) - (Number(b.id) || 0);
+        });
+        setPartyOptions(sortedOptions);
+        setPartyNames(sortedOptions.map((p) => p.party_name));
         setPartiesMap(map);
       } else {
         console.error('Failed to load party names:', data.message);
@@ -851,24 +866,32 @@ export default function ChallanPageView() {
   }, []);
 
   // ==========================================
-  // DATA FETCHING: RETURNABLE MATERIALS FOR SELECTED SITE (RETURN MODE)
-  // Calls /api/challans/returnable-materials?site_id={siteId}
+  // DATA FETCHING: RETURNABLE MATERIALS FOR RETURN MODE
+  // Calls /api/challans/returnable-materials using customer/party (or legacy site_id)
   // Calculates material balance (Total Taken - Total Returned)
-  // Only materials with balance_qty > 0 are returned by the API
   // ==========================================
-  const fetchReturnableMaterials = useCallback(async (siteId, excludeChallanNo = null, existingItems = null) => {
-    if (!siteId) {
+  const fetchReturnableMaterials = useCallback(async (lookup, excludeChallanNo = null, existingItems = null) => {
+    const paramsObj =
+      lookup && typeof lookup === 'object'
+        ? lookup
+        : { siteId: lookup };
+    const { siteId = null, partyId = null, customerName = '' } = paramsObj;
+
+    if (!siteId && !partyId && !String(customerName || '').trim()) {
       setItems([]);
       return;
     }
     try {
       setReturnableMaterialsLoading(true);
       setReturnableMaterialsError(null);
-      let url = `/api/challans/returnable-materials?site_id=${encodeURIComponent(siteId)}`;
+      const qs = new URLSearchParams();
+      if (siteId) qs.set('site_id', String(siteId));
+      if (partyId) qs.set('party_id', String(partyId));
+      if (String(customerName || '').trim()) qs.set('customer_name', String(customerName).trim());
       if (excludeChallanNo) {
-        url += `&exclude_challan_no=${encodeURIComponent(excludeChallanNo)}`;
+        qs.set('exclude_challan_id', String(excludeChallanNo));
       }
-      const res = await fetch(url);
+      const res = await fetch(`/api/challans/returnable-materials?${qs.toString()}`);
       const data = await res.json();
 
       if (data.success && Array.isArray(data.materials)) {
@@ -882,13 +905,42 @@ export default function ChallanPageView() {
         const mapped = data.materials.map((m) => {
           const matIdStr = String(m.material_id);
           const existing = existingMap.get(matIdStr);
+          const rawExistingRet = existing
+            ? (existing.return_qty !== undefined ? existing.return_qty : existing.qty)
+            : null;
+          const hasExistingRet =
+            rawExistingRet !== undefined &&
+            rawExistingRet !== null &&
+            String(rawExistingRet).trim() !== '';
+          const retQtyStr = hasExistingRet ? String(rawExistingRet) : null;
+          const hasExistingExcess =
+            existing &&
+            existing.excess_qty !== undefined &&
+            existing.excess_qty !== null &&
+            String(existing.excess_qty).trim() !== '';
+          const excessQtyStr = hasExistingExcess
+            ? String(Number(existing.excess_qty) || 0)
+            : retQtyStr !== null
+            ? String(calcExcessQty(retQtyStr, m.balance_qty))
+            : null;
+          const hasExistingScrap =
+            existing &&
+            existing.scrap_qty !== undefined &&
+            existing.scrap_qty !== null &&
+            String(existing.scrap_qty).trim() !== '';
+          const scrapQtyStr = hasExistingScrap ? String(existing.scrap_qty) : null;
+          const takenQtyVal =
+            m.balance_qty !== undefined && m.balance_qty !== null && Number(m.balance_qty) !== 0
+              ? m.balance_qty
+              : null;
           return {
             id: m.material_id,
             material_id: matIdStr,
             material_name: m.material_name,
-            taken_qty: m.balance_qty, // Outstanding balance eligible for return
-            return_qty: existing ? String(existing.return_qty !== undefined ? existing.return_qty : existing.qty || 0) : '0',
-            scrap_qty: existing ? String(existing.scrap_qty || 0) : '0',
+            taken_qty: takenQtyVal, // Outstanding balance eligible for return, or null if 0/unset
+            return_qty: retQtyStr,
+            scrap_qty: scrapQtyStr,
+            excess_qty: excessQtyStr,
             remarks: existing?.remarks || '',
           };
         });
@@ -898,13 +950,21 @@ export default function ChallanPageView() {
           existingItems.forEach((it) => {
             const matIdStr = String(it.material_id);
             if (!mapped.some((m) => m.material_id === matIdStr)) {
+              const rawRet = it.return_qty !== undefined ? it.return_qty : it.qty;
+              const hasRet = rawRet !== undefined && rawRet !== null && String(rawRet).trim() !== '';
+              const retNum = hasRet ? Number(rawRet) : 0;
+              const excessNum = Number(it.excess_qty) || 0;
+              const takenCalc = Math.max(0, retNum - excessNum);
+              const hasScrap = it.scrap_qty !== undefined && it.scrap_qty !== null && String(it.scrap_qty).trim() !== '';
+              const hasExcess = it.excess_qty !== undefined && it.excess_qty !== null && String(it.excess_qty).trim() !== '';
               mapped.push({
                 id: it.material_id,
                 material_id: matIdStr,
                 material_name: it.material_name || `Material #${it.material_id}`,
-                taken_qty: Number(it.return_qty !== undefined ? it.return_qty : it.qty || 0),
-                return_qty: String(it.return_qty !== undefined ? it.return_qty : it.qty || 0),
-                scrap_qty: String(it.scrap_qty || 0),
+                taken_qty: takenCalc !== 0 ? takenCalc : null,
+                return_qty: hasRet ? String(retNum) : null,
+                scrap_qty: hasScrap ? String(it.scrap_qty) : null,
+                excess_qty: hasExcess ? String(excessNum) : null,
                 remarks: it.remarks || '',
               });
             }
@@ -1015,9 +1075,6 @@ export default function ChallanPageView() {
       if (quotationComboboxRef.current && !quotationComboboxRef.current.contains(event.target)) {
         setQuotationComboboxOpen(false);
       }
-      if (returnSiteComboboxRef.current && !returnSiteComboboxRef.current.contains(event.target)) {
-        setReturnSiteComboboxOpen(false);
-      }
     };
     document.addEventListener('mousedown', handleClickOutside);
     return () => {
@@ -1025,22 +1082,44 @@ export default function ChallanPageView() {
     };
   }, []);
 
-  // Filtered party names for combobox search
-  const filteredPartyNames = useMemo(() => {
+  // Filtered party options for combobox search (retains all entries including duplicate names)
+  const filteredPartyOptions = useMemo(() => {
     if (!form.customer_name?.trim()) {
-      return partyNames;
+      return partyOptions;
     }
     const q = form.customer_name.trim().toLowerCase();
-    return partyNames.filter((name) => name.toLowerCase().includes(q));
-  }, [partyNames, form.customer_name]);
+    return partyOptions.filter((p) => p.party_name.toLowerCase().includes(q));
+  }, [partyOptions, form.customer_name]);
+
+  const duplicatePartyNames = useMemo(() => {
+    const counts = new Map();
+    partyOptions.forEach((p) => {
+      const k = (p.party_name || '').trim().toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    });
+    const dups = new Set();
+    counts.forEach((cnt, key) => {
+      if (cnt > 1) dups.add(key);
+    });
+    return dups;
+  }, [partyOptions]);
+
+  useEffect(() => {
+    selectedPartyIdRef.current = form.party_id || null;
+    customerNameValRef.current = form.customer_name || '';
+  }, [form.party_id, form.customer_name]);
 
   // Combobox: user selects a party from dropdown
   // Automatically fetches and populates customer details & fetches customer sites
-  const handleSelectParty = async (selectedPartyName) => {
-    let partyDetails = partiesMap[selectedPartyName.toLowerCase()] || partiesMap[selectedPartyName.trim().toLowerCase()];
+  const handleSelectParty = async (partyOrName) => {
+    const isObj = partyOrName && typeof partyOrName === 'object';
+    const selectedPartyName = isObj ? partyOrName.party_name : String(partyOrName || '');
+    let partyDetails = isObj
+      ? partyOrName
+      : (partiesMap[selectedPartyName.toLowerCase()] || partiesMap[selectedPartyName.trim().toLowerCase()]);
 
-    // If not found in map or missing mobile number, fetch directly from Parties API
-    if (!partyDetails || !partyDetails.id || !partyDetails.mobile) {
+    // Only fetch by name if no specific party object with id was provided
+    if (!partyDetails || !partyDetails.id) {
       try {
         const res = await fetch(`/api/parties?name=${encodeURIComponent(selectedPartyName)}`);
         const data = await res.json();
@@ -1071,8 +1150,12 @@ export default function ChallanPageView() {
     const partyId = partyDetails?.id || partyDetails?.party_id || null;
     const autoAddress = formatCustomerAddress(partyDetails);
 
+    selectedPartyIdRef.current = partyId;
+    customerNameValRef.current = selectedPartyName;
+
     setForm((prev) => ({
       ...prev,
+      party_id: partyId,
       customer_name: selectedPartyName,
       customer_address: autoAddress,
       mobile_number: partyDetails?.mobile || '',
@@ -1089,21 +1172,32 @@ export default function ChallanPageView() {
     }));
     setComboboxOpen(false);
     setHighlightedIndex(-1);
+    setSitesList([]);
 
-    // Fetch site addresses using the newly selected party_id
+    // Fetch site addresses for the selected party in both Taken and Return modes
     if (partyId) {
       fetchSitesForParty(partyId);
-    } else {
-      setSitesList([]);
+    }
+
+    // In Return mode, load returnable materials immediately for the selected customer/party
+    if (form.challan_type === 'Return') {
+      fetchReturnableMaterials(
+        { partyId, customerName: selectedPartyName },
+        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+      );
     }
   };
 
   // Combobox: user types into input to filter
   const handleCustomerNameChange = (e) => {
     const value = e.target.value;
+    customerNameValRef.current = value;
+    selectedPartyIdRef.current = null;
     if (!value || !value.trim()) {
       setForm((prev) => ({
         ...prev,
+        party_id: null,
         customer_name: value,
         customer_address: '',
         mobile_number: '',
@@ -1111,8 +1205,12 @@ export default function ChallanPageView() {
         site_id: null,
       }));
       setSitesList([]);
+      if (form.challan_type === 'Return') {
+        setItems([]);
+        setReturnableMaterialsError(null);
+      }
     } else {
-      setForm((prev) => ({ ...prev, customer_name: value }));
+      setForm((prev) => ({ ...prev, party_id: null, customer_name: value }));
     }
     setComboboxOpen(true);
     setHighlightedIndex(0);
@@ -1125,10 +1223,15 @@ export default function ChallanPageView() {
   const handleCustomerNameBlur = () => {
     setTimeout(() => {
       setComboboxOpen(false);
-      const val = form.customer_name?.trim() || '';
+      const val = (customerNameValRef.current || '').trim();
+      const currentPartyId = selectedPartyIdRef.current;
+
       if (!val) {
+        selectedPartyIdRef.current = null;
+        customerNameValRef.current = '';
         setForm((prev) => ({
           ...prev,
+          party_id: null,
           customer_name: '',
           customer_address: '',
           mobile_number: '',
@@ -1136,19 +1239,33 @@ export default function ChallanPageView() {
           site_id: null,
         }));
         setSitesList([]);
+        if (form.challan_type === 'Return') {
+          setItems([]);
+          setReturnableMaterialsError(null);
+        }
         return;
       }
 
-      const matched = partyNames.find(
-        (p) => p.toLowerCase() === val.toLowerCase()
-      );
+      const existingMatched = currentPartyId
+        ? partyOptions.find(
+            (p) => String(p.id) === String(currentPartyId) && p.party_name.toLowerCase() === val.toLowerCase()
+          )
+        : null;
+      const matched =
+        existingMatched ||
+        partyOptions.find((p) => p.party_name.toLowerCase() === val.toLowerCase());
 
       if (matched) {
-        handleSelectParty(matched);
+        if (!existingMatched) {
+          handleSelectParty(matched);
+        }
       } else {
+        selectedPartyIdRef.current = null;
+        customerNameValRef.current = '';
         // Disallow custom manual entries not present in API response
         setForm((prev) => ({
           ...prev,
+          party_id: null,
           customer_name: '',
           customer_address: '',
           mobile_number: '',
@@ -1156,6 +1273,10 @@ export default function ChallanPageView() {
           site_id: null,
         }));
         setSitesList([]);
+        if (form.challan_type === 'Return') {
+          setItems([]);
+          setReturnableMaterialsError(null);
+        }
         setFormErrors((prev) => ({
           ...prev,
           customer_name: 'Custom customer names are not allowed. Please select an existing party from the dropdown list.',
@@ -1179,234 +1300,20 @@ export default function ChallanPageView() {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightedIndex((prev) =>
-        prev < filteredPartyNames.length - 1 ? prev + 1 : 0
+        prev < filteredPartyOptions.length - 1 ? prev + 1 : 0
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlightedIndex((prev) =>
-        prev > 0 ? prev - 1 : filteredPartyNames.length - 1
+        prev > 0 ? prev - 1 : filteredPartyOptions.length - 1
       );
     } else if (e.key === 'Enter') {
-      if (comboboxOpen && highlightedIndex >= 0 && highlightedIndex < filteredPartyNames.length) {
+      if (comboboxOpen && highlightedIndex >= 0 && highlightedIndex < filteredPartyOptions.length) {
         e.preventDefault();
-        handleSelectParty(filteredPartyNames[highlightedIndex]);
+        handleSelectParty(filteredPartyOptions[highlightedIndex]);
       }
     } else if (e.key === 'Escape') {
       setComboboxOpen(false);
-    }
-  };
-
-  // ==========================================
-  // RETURN SELECT SITE COMBOBOX LOGIC (FOR RETURN MODE)
-  // All available sites independently of customer selection
-  // ==========================================
-  const allSitesList = useMemo(() => {
-    return (sites || [])
-      .map((s) => ({
-        id: s.id,
-        formattedAddress: formatSiteAddress(s),
-        raw: s,
-      }))
-      .filter((s) => Boolean(s.formattedAddress && s.formattedAddress.trim()));
-  }, [sites]);
-
-  const filteredReturnSites = useMemo(() => {
-    if (!form.site_address?.trim()) {
-      return allSitesList;
-    }
-    const q = form.site_address.trim().toLowerCase();
-    return allSitesList.filter((item) =>
-      item.formattedAddress.toLowerCase().includes(q) ||
-      (item.raw?.party_name && item.raw.party_name.toLowerCase().includes(q))
-    );
-  }, [allSitesList, form.site_address]);
-
-  // Clear handler for Return Select Site (Create Challan form)
-  // Clears site, auto-populated customer name, address, mobile, and return material items
-  const handleClearReturnSite = (keepOpen = false) => {
-    if (!isCreateOpen) {
-      setForm((prev) => ({
-        ...prev,
-        site_address: '',
-        site_id: null,
-      }));
-      setItems([]);
-      setReturnableMaterialsError(null);
-      setReturnSiteComboboxOpen(keepOpen);
-      setReturnSiteHighlightedIndex(-1);
-      return;
-    }
-
-    setForm((prev) => ({
-      ...prev,
-      site_address: '',
-      site_id: null,
-      customer_name: '',
-      customer_address: '',
-      mobile_number: '',
-      quotation_number: '',
-    }));
-    setQuotationSearch('');
-    setSitesList([]);
-    setItems([]);
-    setReturnableMaterialsError(null);
-    setReturnSiteComboboxOpen(keepOpen);
-    setReturnSiteHighlightedIndex(-1);
-    setFormErrors((prev) => {
-      const next = { ...prev };
-      delete next.site_address;
-      delete next.site_id;
-      delete next.customer_name;
-      delete next.mobile_number;
-      delete next.items;
-      return next;
-    });
-  };
-
-  const handleSelectReturnSite = (siteItem) => {
-    const raw = siteItem.raw;
-    const autoPartyName = raw?.party_name || '';
-    const autoMobile = raw?.party_mobile || '';
-    let partyDetails = autoPartyName
-      ? (partiesMap[autoPartyName.toLowerCase()] || partiesMap[autoPartyName.trim().toLowerCase()])
-      : null;
-    if (!partyDetails && raw?.party_id) {
-      partyDetails = Object.values(partiesMap).find(
-        (p) => String(p.id) === String(raw.party_id) || String(p.party_id) === String(raw.party_id)
-      ) || null;
-    }
-    const autoCustomerAddress = partyDetails ? formatCustomerAddress(partyDetails) : '';
-    const autoMobileNumber = autoMobile || partyDetails?.mobile || '';
-
-    setForm((prev) => ({
-      ...prev,
-      site_address: siteItem.formattedAddress,
-      site_id: siteItem.id,
-      customer_name: autoPartyName,
-      customer_address: autoCustomerAddress,
-      mobile_number: autoMobileNumber,
-    }));
-
-    setReturnSiteComboboxOpen(false);
-    setReturnSiteHighlightedIndex(-1);
-
-    if (formErrors.site_address || formErrors.site_id || formErrors.customer_name || formErrors.mobile_number || formErrors.items) {
-      setFormErrors((prev) => ({
-        ...prev,
-        site_address: null,
-        site_id: null,
-        customer_name: null,
-        mobile_number: null,
-        items: null,
-      }));
-    }
-
-    if (raw?.party_id) {
-      fetchSitesForParty(raw.party_id);
-    } else {
-      setSitesList([]);
-    }
-
-    // Automatically retrieve previous Taken & Return challans for site and calculate returnable materials
-    if (siteItem?.id) {
-      fetchReturnableMaterials(
-        siteItem.id,
-        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.challan_no : null,
-        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
-      );
-    }
-  };
-
-  const handleReturnSiteChange = (e) => {
-    const value = e.target.value;
-    if (!value || !value.trim()) {
-      handleClearReturnSite(true);
-      return;
-    }
-    const matched = allSitesList.find(
-      (s) => s.formattedAddress.toLowerCase() === value.trim().toLowerCase()
-    );
-    if (matched) {
-      handleSelectReturnSite(matched);
-      setReturnSiteComboboxOpen(true);
-      return;
-    }
-    if (isCreateOpen) {
-      setForm((prev) => ({
-        ...prev,
-        site_address: value,
-        site_id: null,
-        customer_name: '',
-        customer_address: '',
-        mobile_number: '',
-      }));
-      setSitesList([]);
-      setItems([]);
-    } else {
-      setForm((prev) => ({
-        ...prev,
-        site_address: value,
-        site_id: null,
-      }));
-    }
-    setReturnSiteComboboxOpen(true);
-    setReturnSiteHighlightedIndex(0);
-    if (formErrors.site_address || formErrors.site_id) {
-      setFormErrors((prev) => ({ ...prev, site_address: null, site_id: null }));
-    }
-  };
-
-  const handleReturnSiteBlur = () => {
-    setTimeout(() => {
-      setReturnSiteComboboxOpen(false);
-      const val = form.site_address?.trim() || '';
-      if (!val) {
-        handleClearReturnSite(false);
-        return;
-      }
-      const matched = allSitesList.find(
-        (s) => s.formattedAddress.toLowerCase() === val.toLowerCase()
-      );
-      if (matched) {
-        handleSelectReturnSite(matched);
-      } else {
-        if (isCreateOpen) {
-          handleClearReturnSite(false);
-          showToast('Please select a valid site from the dropdown list.', 'error');
-        } else {
-          setForm((prev) => ({ ...prev, site_id: null }));
-        }
-      }
-    }, 180);
-  };
-
-  const handleReturnSiteKeyDown = (e) => {
-    if (!returnSiteComboboxOpen) {
-      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-        e.preventDefault();
-        setReturnSiteComboboxOpen(true);
-        setReturnSiteHighlightedIndex(0);
-        return;
-      }
-    }
-
-    if (e.key === 'ArrowDown') {
-      e.preventDefault();
-      setReturnSiteHighlightedIndex((prev) =>
-        prev < filteredReturnSites.length - 1 ? prev + 1 : 0
-      );
-    } else if (e.key === 'ArrowUp') {
-      e.preventDefault();
-      setReturnSiteHighlightedIndex((prev) =>
-        prev > 0 ? prev - 1 : filteredReturnSites.length - 1
-      );
-    } else if (e.key === 'Enter') {
-      if (returnSiteComboboxOpen && returnSiteHighlightedIndex >= 0 && returnSiteHighlightedIndex < filteredReturnSites.length) {
-        e.preventDefault();
-        handleSelectReturnSite(filteredReturnSites[returnSiteHighlightedIndex]);
-      }
-    } else if (e.key === 'Escape') {
-      setReturnSiteComboboxOpen(false);
     }
   };
 
@@ -1426,13 +1333,6 @@ export default function ChallanPageView() {
 
   // Combobox: user selects a site address from dropdown
   const handleSelectSiteAddress = (siteItem) => {
-    if (isCreateOpen && form.challan_type === 'Return') {
-      const fullSite = allSitesList.find((s) => s.id === siteItem.id) || siteItem;
-      handleSelectReturnSite(fullSite);
-      setSiteComboboxOpen(false);
-      setSiteHighlightedIndex(-1);
-      return;
-    }
     setForm((prev) => ({
       ...prev,
       site_address: siteItem.formattedAddress,
@@ -1443,50 +1343,46 @@ export default function ChallanPageView() {
     if (formErrors.site_address || formErrors.site_id) {
       setFormErrors((prev) => ({ ...prev, site_address: null, site_id: null }));
     }
+    if (form.challan_type === 'Return') {
+      fetchReturnableMaterials(
+        { siteId: siteItem.id, partyId: form.party_id, customerName: form.customer_name },
+        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+      );
+    }
   };
 
   // Combobox: user types into site address input to filter
   const handleSiteAddressChange = (e) => {
     const value = e.target.value;
-    if (isCreateOpen && form.challan_type === 'Return') {
-      if (!value || !value.trim()) {
-        handleClearReturnSite(false);
-        return;
-      }
-      const matched = allSitesList.find(
-        (s) => s.formattedAddress.toLowerCase() === value.trim().toLowerCase()
-      );
-      if (matched) {
-        handleSelectReturnSite(matched);
-        return;
-      }
-      setForm((prev) => ({
-        ...prev,
-        site_address: value,
-        site_id: null,
-        customer_name: '',
-        customer_address: '',
-        mobile_number: '',
-      }));
-      setSitesList([]);
-      setItems([]);
-      setSiteComboboxOpen(true);
-      setSiteHighlightedIndex(0);
-      return;
-    }
-
     const matched = sitesList.find(
       (s) => s.formattedAddress.toLowerCase() === value.trim().toLowerCase()
     );
+    const nextSiteId = matched ? matched.id : null;
     setForm((prev) => ({
       ...prev,
       site_address: value,
-      site_id: matched ? matched.id : null,
+      site_id: nextSiteId,
     }));
     setSiteComboboxOpen(true);
     setSiteHighlightedIndex(0);
     if (formErrors.site_address || formErrors.site_id) {
       setFormErrors((prev) => ({ ...prev, site_address: null, site_id: null }));
+    }
+    if (form.challan_type === 'Return') {
+      if (nextSiteId) {
+        fetchReturnableMaterials(
+          { siteId: nextSiteId, partyId: form.party_id, customerName: form.customer_name },
+          isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+          isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+        );
+      } else if (!value || !value.trim()) {
+        fetchReturnableMaterials(
+          { partyId: form.party_id, customerName: form.customer_name },
+          isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+          isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+        );
+      }
     }
   };
 
@@ -1496,22 +1392,7 @@ export default function ChallanPageView() {
       setSiteComboboxOpen(false);
       const val = form.site_address?.trim() || '';
       if (!val) {
-        if (isCreateOpen && form.challan_type === 'Return') {
-          handleClearReturnSite(false);
-        } else {
-          setForm((prev) => ({ ...prev, site_id: null }));
-        }
-        return;
-      }
-      if (isCreateOpen && form.challan_type === 'Return') {
-        const matched = allSitesList.find(
-          (s) => s.formattedAddress.toLowerCase() === val.toLowerCase()
-        );
-        if (matched) {
-          handleSelectReturnSite(matched);
-        } else {
-          handleClearReturnSite(false);
-        }
+        setForm((prev) => ({ ...prev, site_id: null }));
         return;
       }
       const matched = sitesList.find(
@@ -1566,7 +1447,8 @@ export default function ChallanPageView() {
     if (!search.trim()) return challans;
     const q = search.toLowerCase().trim();
     return challans.filter((item) => {
-      const cNum = String(item.challan_no || '').toLowerCase();
+      const cNum = String(item.id || '').toLowerCase();
+      const cNumber = String(item.challan_number ?? '').toLowerCase();
       const cName = (item.customer_name || '').toLowerCase();
       const vNum = (item.vehicle_no || '').toLowerCase();
       const sAddr = (item.site_address1 || '').toLowerCase();
@@ -1576,6 +1458,7 @@ export default function ChallanPageView() {
       const cType = (item.challan_type || '').toLowerCase();
       return (
         cNum.includes(q) ||
+        cNumber.includes(q) ||
         cName.includes(q) ||
         vNum.includes(q) ||
         sAddr.includes(q) ||
@@ -1586,6 +1469,17 @@ export default function ChallanPageView() {
       );
     });
   }, [challans, search]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredChallans.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedChallans = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredChallans.slice(start, start + pageSize);
+  }, [filteredChallans, safeCurrentPage, pageSize]);
 
   // ==========================================
   // ITEM AMOUNTS & TOTALS CALCULATION
@@ -1630,15 +1524,14 @@ export default function ChallanPageView() {
         const selectedMat = materials.find((m) => String(m.id) === String(value));
         if (selectedMat) {
           item.material_name = selectedMat.material_name;
-          if (!item.qty || parseInt(item.qty, 10) <= 0) {
-            item.qty = '1';
-          }
           if (!item.issue_date) {
             item.issue_date = form.date_and_time || '';
           }
         } else {
           item.material_name = '';
         }
+      } else if (field === 'qty') {
+        item.qty = value === '' ? null : value;
       } else {
         item[field] = value;
       }
@@ -1653,15 +1546,16 @@ export default function ChallanPageView() {
     if (newType === form.challan_type) return;
 
     if (newType === 'Return') {
-      const hadQuotation = Boolean(form.quotation_number);
+      const hadQuotation = Boolean(form.quotation_id);
       const updatedCustomerName = hadQuotation ? '' : form.customer_name;
+      const updatedPartyId = hadQuotation ? null : form.party_id;
       const updatedSiteAddress = hadQuotation ? '' : form.site_address;
       const updatedSiteId = hadQuotation ? null : form.site_id;
 
       setForm((prev) => ({
         ...prev,
         challan_type: 'Return',
-        quotation_number: '',
+        quotation_id: '',
         labour: false,
         oil_cleaning: false,
         advance_payment: '',
@@ -1671,21 +1565,24 @@ export default function ChallanPageView() {
         site_address: updatedSiteAddress,
         site_id: updatedSiteId,
       }));
+      if (hadQuotation) {
+        setSitesList([]);
+      }
+      setSiteComboboxOpen(false);
       setQuotationSearch('');
       setQuotationComboboxOpen(false);
       setQuotationHighlightedIndex(-1);
-      setReturnSiteComboboxOpen(false);
-      setReturnSiteHighlightedIndex(-1);
-      if (sites.length === 0) fetchSites();
-      if (updatedSiteId) {
-        fetchReturnableMaterials(updatedSiteId);
+      if (updatedSiteId || updatedCustomerName?.trim()) {
+        fetchReturnableMaterials({
+          siteId: updatedSiteId,
+          partyId: updatedPartyId,
+          customerName: updatedCustomerName,
+        });
       } else {
         setItems([]);
       }
       setFormErrors({});
     } else {
-      setReturnSiteComboboxOpen(false);
-      setReturnSiteHighlightedIndex(-1);
       setForm((prev) => ({
         ...prev,
         challan_type: 'Taken',
@@ -1693,6 +1590,9 @@ export default function ChallanPageView() {
         oil_cleaning: false,
         advance_payment: '',
       }));
+      if (form.party_id && sitesList.length === 0) {
+        fetchSitesForParty(form.party_id);
+      }
       setItems([createEmptyItem(form.date_and_time)]);
       setFormErrors({});
     }
@@ -1704,7 +1604,7 @@ export default function ChallanPageView() {
     if (!qNum) {
       setForm((prev) => ({
         ...prev,
-        quotation_number: '',
+        quotation_id: '',
         customer_name: '',
         mobile_number: '',
         customer_address: '',
@@ -1728,7 +1628,7 @@ export default function ChallanPageView() {
       return;
     }
 
-    setForm((prev) => ({ ...prev, quotation_number: qNum }));
+    setForm((prev) => ({ ...prev, quotation_id: qNum }));
     setQuotationFetching(true);
 
     try {
@@ -1794,9 +1694,12 @@ export default function ChallanPageView() {
           : '';
 
         // Automatically update Customer Name, Mobile Number, Customer Address, Site Address, and Advance Payment
+        selectedPartyIdRef.current = partyId ? Number(partyId) : null;
+        customerNameValRef.current = partyName;
         setForm((prev) => ({
           ...prev,
-          quotation_number: qNum,
+          quotation_id: qNum,
+          party_id: partyId ? Number(partyId) : null,
           customer_name: partyName,
           mobile_number: partyMobile || '',
           customer_address: q.customer_address || (partyDetails ? formatCustomerAddress(partyDetails) : prev.customer_address || ''),
@@ -1838,13 +1741,20 @@ export default function ChallanPageView() {
         // 2. Automatically populate Challan Material Items Table
         if (Array.isArray(q.items) && q.items.length > 0) {
           const mappedItems = q.items.map((it) => {
-            const qtyStr = it.qty !== undefined && it.qty !== null ? String(parseInt(it.qty, 10) || 1) : '1';
+            const qtyStr =
+              it.qty !== undefined && it.qty !== null && String(it.qty).trim() !== '' && Number(it.qty) !== 0
+                ? String(parseInt(it.qty, 10))
+                : null;
 
             return {
               id: Date.now() + Math.random(),
               material_id: String(it.material_id),
               material_name: it.material_name || '',
               qty: qtyStr,
+              taken_qty: null,
+              return_qty: null,
+              scrap_qty: null,
+              excess_qty: null,
               remarks: it.remarks || '',
               issue_date: form.date_and_time || '',
             };
@@ -1872,31 +1782,31 @@ export default function ChallanPageView() {
   // Helper: Format quotation option label
   const formatQuotationLabel = useCallback((q) => {
     if (!q) return '';
-    return `${q.quotation_number} — ${q.customer_name}${q.project_name ? ` (${q.project_name})` : ''}`;
+    return `${q.id} — ${q.customer_name}${q.project_name ? ` (${q.project_name})` : ''}`;
   }, []);
 
-  // Sync quotationSearch text when form.quotation_number or quotations list changes
+  // Sync quotationSearch text when form.quotation_id or quotations list changes
   useEffect(() => {
     if (!quotationComboboxOpen) {
-      if (!form.quotation_number) {
+      if (!form.quotation_id) {
         setQuotationSearch('');
       } else {
-        const matched = quotations.find((q) => String(q.quotation_number) === String(form.quotation_number));
+        const matched = quotations.find((q) => String(q.id) === String(form.quotation_id));
         if (matched) {
           setQuotationSearch(formatQuotationLabel(matched));
         } else {
-          setQuotationSearch(String(form.quotation_number));
+          setQuotationSearch(String(form.quotation_id));
         }
       }
     }
-  }, [form.quotation_number, quotations, quotationComboboxOpen, formatQuotationLabel]);
+  }, [form.quotation_id, quotations, quotationComboboxOpen, formatQuotationLabel]);
 
   // Filtered quotations for combobox search
   const filteredQuotations = useMemo(() => {
     const q = (quotationSearch || '').trim().toLowerCase();
     if (!q) return quotations;
     return quotations.filter((item) => {
-      const num = String(item.quotation_number || '').toLowerCase();
+      const num = String(item.id || '').toLowerCase();
       const cName = (item.customer_name || '').toLowerCase();
       const pName = (item.project_name || '').toLowerCase();
       const fullLabel = `${num} — ${cName} ${pName}`.toLowerCase();
@@ -1912,7 +1822,7 @@ export default function ChallanPageView() {
       setQuotationSearch('');
       handleQuotationSelect('');
     } else {
-      const q = quotations.find((item) => String(item.quotation_number) === String(qNum));
+      const q = quotations.find((item) => String(item.id) === String(qNum));
       setQuotationSearch(q ? formatQuotationLabel(q) : String(qNum));
       handleQuotationSelect(String(qNum));
     }
@@ -1931,7 +1841,7 @@ export default function ChallanPageView() {
       setQuotationComboboxOpen(false);
       const val = (quotationSearch || '').trim();
       if (!val || val.toLowerCase() === 'none') {
-        if (form.quotation_number) {
+        if (form.quotation_id) {
           handleQuotationSelect('');
         }
         setQuotationSearch('');
@@ -1939,17 +1849,17 @@ export default function ChallanPageView() {
       }
       const matched = quotations.find(
         (q) =>
-          String(q.quotation_number) === val ||
+          String(q.id) === val ||
           formatQuotationLabel(q).toLowerCase() === val.toLowerCase()
       );
       if (matched) {
-        if (String(form.quotation_number) !== String(matched.quotation_number)) {
-          handleQuotationSelect(String(matched.quotation_number));
+        if (String(form.quotation_id) !== String(matched.id)) {
+          handleQuotationSelect(String(matched.id));
         }
         setQuotationSearch(formatQuotationLabel(matched));
       } else {
-        const current = quotations.find((q) => String(q.quotation_number) === String(form.quotation_number));
-        setQuotationSearch(current ? formatQuotationLabel(current) : (form.quotation_number ? String(form.quotation_number) : ''));
+        const current = quotations.find((q) => String(q.id) === String(form.quotation_id));
+        setQuotationSearch(current ? formatQuotationLabel(current) : (form.quotation_id ? String(form.quotation_id) : ''));
       }
     }, 180);
   };
@@ -1982,7 +1892,7 @@ export default function ChallanPageView() {
         } else {
           const qIndex = showNone ? quotationHighlightedIndex - 1 : quotationHighlightedIndex;
           if (filteredQuotations[qIndex]) {
-            handleSelectQuotationOption(String(filteredQuotations[qIndex].quotation_number));
+            handleSelectQuotationOption(String(filteredQuotations[qIndex].id));
           }
         }
       }
@@ -2000,33 +1910,45 @@ export default function ChallanPageView() {
       errors.customer_name = 'Customer Name is required.';
     }
 
-    let finalSiteId = form.site_id ? Number(form.site_id) : null;
-    if (!finalSiteId && form.site_address && sitesList.length > 0) {
-      const found = sitesList.find(
-        (s) => s.formattedAddress && s.formattedAddress.toLowerCase() === form.site_address.trim().toLowerCase()
-      );
-      if (found) finalSiteId = found.id;
-    }
-    if (!finalSiteId && form.site_address && allSitesList.length > 0) {
-      const found = allSitesList.find(
-        (s) => s.formattedAddress && s.formattedAddress.toLowerCase() === form.site_address.trim().toLowerCase()
-      );
-      if (found) finalSiteId = found.id;
-    }
-    if (!finalSiteId && form.site_address && sites.length > 0) {
-      const found = sites.find(
-        (s) => formatSiteAddress(s).toLowerCase() === form.site_address.trim().toLowerCase()
-      );
-      if (found) finalSiteId = found.id;
+    if (form.challan_type !== 'Return') {
+      let finalSiteId = form.site_id ? Number(form.site_id) : null;
+      if (!finalSiteId && form.site_address && sitesList.length > 0) {
+        const found = sitesList.find(
+          (s) => s.formattedAddress && s.formattedAddress.toLowerCase() === form.site_address.trim().toLowerCase()
+        );
+        if (found) finalSiteId = found.id;
+      }
+      if (!finalSiteId && form.site_address && sites.length > 0) {
+        const found = sites.find(
+          (s) => formatSiteAddress(s).toLowerCase() === form.site_address.trim().toLowerCase()
+        );
+        if (found) finalSiteId = found.id;
+      }
+
+      if (!finalSiteId) {
+        errors.site_address = 'Site is required. Please select a valid site from the dropdown list.';
+      }
     }
 
-    if (!finalSiteId) {
-      errors.site_address = 'Site is required. Please select a valid site from the dropdown list.';
+    const parsedChallanNumber = parseOptionalChallanNumber(form.challan_number);
+    if (!parsedChallanNumber.valid) {
+      errors.challan_number = parsedChallanNumber.message;
+    } else if (parsedChallanNumber.value !== null) {
+      const isDup = challans.some(
+        (c) =>
+          c.challan_number !== null &&
+          c.challan_number !== undefined &&
+          Number(c.challan_number) === parsedChallanNumber.value &&
+          (!isEditOpen || Number(c.id) !== Number(activeChallan?.id))
+      );
+      if (isDup) {
+        errors.challan_number = `Challan Number ${parsedChallanNumber.value} already exists. Please enter a unique Challan Number.`;
+      }
     }
 
     if (form.challan_type === 'Return') {
       if (!items || items.length === 0) {
-        errors.items = 'No returnable materials available for this site.';
+        errors.items = 'No returnable materials available for this customer.';
       } else {
         const positiveItems = items.filter(
           (it) => (parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0) > 0
@@ -2036,16 +1958,17 @@ export default function ChallanPageView() {
         } else {
           for (let i = 0; i < items.length; i++) {
             const it = items[i];
-            const retQty = parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10);
-            const scrQty = parseInt(it.scrap_qty || 0, 10);
-            const takenQty = Number(it.taken_qty) || 0;
+            const rawRet = it.return_qty !== undefined ? it.return_qty : it.qty;
+            const retQty = rawRet === null || rawRet === undefined || String(rawRet).trim() === ''
+              ? 0
+              : parseInt(rawRet, 10);
+            const rawScrap = it.scrap_qty;
+            const scrQty = rawScrap === null || rawScrap === undefined || String(rawScrap).trim() === ''
+              ? 0
+              : parseInt(rawScrap, 10);
 
             if (isNaN(retQty) || retQty < 0) {
               errors.items = `Return Qty for "${it.material_name}" cannot be negative.`;
-              break;
-            }
-            if (retQty > takenQty) {
-              errors.items = `Return Qty for "${it.material_name}" (${retQty}) cannot exceed available Taken Qty (${takenQty}).`;
               break;
             }
             if (isNaN(scrQty) || scrQty < 0) {
@@ -2094,6 +2017,7 @@ export default function ChallanPageView() {
   // ACTION: OPEN CREATE MODAL
   // ==========================================
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     fetchChallans(); // Refresh list of challans
     fetchQuotations(); // Refresh list of quotations
     fetchMaterials();
@@ -2102,8 +2026,6 @@ export default function ChallanPageView() {
 
     setSitesList([]);
     setSiteComboboxOpen(false);
-    setReturnSiteComboboxOpen(false);
-    setReturnSiteHighlightedIndex(-1);
     setQuotationComboboxOpen(false);
     setQuotationSearch('');
     const defaultDateTime = getCurrentLocalDateTime();
@@ -2138,12 +2060,6 @@ export default function ChallanPageView() {
         );
         if (found) finalSiteId = found.id;
       }
-      if (!finalSiteId && form.site_address && allSitesList.length > 0) {
-        const found = allSitesList.find(
-          (s) => s.formattedAddress && s.formattedAddress.toLowerCase() === form.site_address.trim().toLowerCase()
-        );
-        if (found) finalSiteId = found.id;
-      }
       if (!finalSiteId && form.site_address && sites.length > 0) {
         const found = sites.find(
           (s) => formatSiteAddress(s).toLowerCase() === form.site_address.trim().toLowerCase()
@@ -2151,35 +2067,29 @@ export default function ChallanPageView() {
         if (found) finalSiteId = found.id;
       }
 
+      const parsedChallanNumber = parseOptionalChallanNumber(form.challan_number);
       const payload = {
         challan_type: form.challan_type === 'Return' ? 'Return' : 'Taken',
         customer_name: form.customer_name.trim(),
         site_id: finalSiteId,
-        quotation_number: form.quotation_number ? Number(form.quotation_number) : null,
+        quotation_id: form.quotation_id ? Number(form.quotation_id) : null,
         customer_address: form.customer_address ? form.customer_address.trim() : null,
         mobile_number: form.mobile_number ? form.mobile_number.trim() : null,
         vehicle_no: form.vehicle_no ? form.vehicle_no.trim() : null,
+        challan_number: parsedChallanNumber.valid ? parsedChallanNumber.value : null,
         labour: Boolean(form.labour),
         oil_cleaning: Boolean(form.oil_cleaning),
         advance_payment: isReturn ? 0 : (parseFloat(form.advance_payment) || 0),
-        date_and_time: form.date_and_time ? new Date(form.date_and_time).toISOString() : null,
+        date_and_time: form.date_and_time ? toMySqlDateTime(form.date_and_time) : null,
         items: isReturn
-          ? items
-              .filter((it) => (parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0) > 0)
-              .map((it) => ({
-                material_id: Number(it.material_id),
-                qty: parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0,
-                return_qty: parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0,
-                scrap_qty: parseInt(it.scrap_qty || 0, 10) || 0,
-                remarks: it.remarks ? it.remarks.trim() : null,
-              }))
+          ? buildReturnPayloadItems(items)
           : items.map((it) => ({
               material_id: Number(it.material_id),
               qty: parseInt(it.qty, 10) || 0,
               remarks: it.remarks ? it.remarks.trim() : null,
               issue_date: form.date_and_time
-                ? (it.issue_date ? new Date(it.issue_date).toISOString() : new Date(form.date_and_time).toISOString())
-                : null,
+                ? toMySqlDateTime(it.issue_date || form.date_and_time)
+                : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
             })),
       };
 
@@ -2191,13 +2101,19 @@ export default function ChallanPageView() {
 
       const data = await res.json();
       if (!res.ok || !data.success) {
+        if (data.code === 'DUPLICATE_CHALLAN_NUMBER' || res.status === 409) {
+          setFormErrors((prev) => ({
+            ...prev,
+            challan_number: data.message || 'Challan Number already exists.',
+          }));
+        }
         showToast(data.message || 'Failed to create challan.', 'error');
         return;
       }
 
       setIsCreateOpen(false);
       showToast(
-        `${form.challan_type} Challan ${data.challan?.challan_no} created successfully!${
+        `${form.challan_type} Challan ${data.challan?.id} created successfully!${
           payload.advance_payment > 0 ? ` (Advance payment of ${formatCurrency(payload.advance_payment)} recorded)` : ''
         }`,
         'success'
@@ -2215,6 +2131,7 @@ export default function ChallanPageView() {
   // ACTION: OPEN EDIT MODAL
   // ==========================================
   const handleOpenEdit = async (challan) => {
+    if (!canEdit) return;
     setActiveChallan(challan);
     setFormErrors({});
     fetchQuotations();
@@ -2225,59 +2142,52 @@ export default function ChallanPageView() {
     setSitesList([]);
     setSiteComboboxOpen(false);
     setSiteHighlightedIndex(-1);
-    setReturnSiteComboboxOpen(false);
-    setReturnSiteHighlightedIndex(-1);
     setQuotationComboboxOpen(false);
     setItems([createEmptyItem()]);
     setIsEditOpen(true);
     setSubmitting(true);
 
     try {
-      const res = await fetch(`/api/challans/${challan.challan_no}`);
+      const res = await fetch(`/api/challans/${challan.id}`);
       const data = await res.json();
 
       if (data.success && data.challan) {
         const c = data.challan;
-        let dateVal = '';
-        if (c.date_and_time) {
-          try {
-            const d = new Date(c.date_and_time);
-            if (!isNaN(d.getTime())) {
-              const pad = (n) => String(n).padStart(2, '0');
-              dateVal = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-            }
-          } catch {
-            dateVal = '';
-          }
-        }
+        const dateVal = toDateTimeLocalValue(c.date_and_time);
 
         const isReturn = c.challan_type === 'Return';
 
+        selectedPartyIdRef.current = c.party_id || null;
+        customerNameValRef.current = c.customer_name || '';
+
         setForm({
-          challan_no: c.challan_no,
+          id: c.id,
           challan_type: isReturn ? 'Return' : 'Taken',
           date_and_time: dateVal,
           site_id: c.site_id ? String(c.site_id) : '',
           site_address: formatSiteAddress(c),
-          quotation_number: isReturn ? '' : (c.quotation_number ? String(c.quotation_number) : ''),
+          quotation_id: isReturn ? '' : (c.quotation_id ? String(c.quotation_id) : ''),
+          party_id: c.party_id || null,
           customer_name: c.customer_name || '',
           customer_address: c.customer_address || '',
           mobile_number: c.mobile_number || '',
           vehicle_no: c.vehicle_no || '',
+          challan_number:
+            c.challan_number !== null && c.challan_number !== undefined ? String(c.challan_number) : '',
           labour: Boolean(c.labour),
           oil_cleaning: Boolean(c.oil_cleaning),
           advance_payment: c.advance_payment && parseFloat(c.advance_payment) > 0 ? String(c.advance_payment) : '',
         });
         if (isReturn) {
           setQuotationSearch('');
-        } else if (c.quotation_number) {
-          const matched = quotations.find((q) => String(q.quotation_number) === String(c.quotation_number));
-          setQuotationSearch(matched ? formatQuotationLabel(matched) : String(c.quotation_number));
+        } else if (c.quotation_id) {
+          const matched = quotations.find((q) => String(q.id) === String(c.quotation_id));
+          setQuotationSearch(matched ? formatQuotationLabel(matched) : String(c.quotation_id));
         } else {
           setQuotationSearch('');
         }
 
-        // Fetch sites for this customer
+        // Fetch sites for this customer (for both Taken and Return Site Address dropdown)
         if (c.party_id) {
           fetchSitesForParty(c.party_id);
         } else if (c.customer_name) {
@@ -2302,26 +2212,15 @@ export default function ChallanPageView() {
         }
 
         if (isReturn) {
-          if (c.site_id) {
-            fetchReturnableMaterials(c.site_id, c.challan_no, c.items);
-          } else {
-            setItems([]);
-          }
+          fetchReturnableMaterials(
+            { partyId: c.party_id || null, customerName: c.customer_name || '', siteId: c.site_id || null },
+            c.id,
+            c.items
+          );
         } else if (Array.isArray(c.items) && c.items.length > 0) {
           setItems(
             c.items.map((it) => {
-              let itemIssueDate = '';
-              if (it.issue_date) {
-                try {
-                  const d = new Date(it.issue_date);
-                  if (!isNaN(d.getTime())) {
-                    const pad = (n) => String(n).padStart(2, '0');
-                    itemIssueDate = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-                  }
-                } catch {
-                  itemIssueDate = '';
-                }
-              }
+              const itemIssueDate = toDateTimeLocalValue(it.issue_date);
               return {
                 id: it.id || Date.now() + Math.random(),
                 material_id: String(it.material_id),
@@ -2369,12 +2268,6 @@ export default function ChallanPageView() {
         );
         if (found) finalSiteId = found.id;
       }
-      if (!finalSiteId && form.site_address && allSitesList.length > 0) {
-        const found = allSitesList.find(
-          (s) => s.formattedAddress && s.formattedAddress.toLowerCase() === form.site_address.trim().toLowerCase()
-        );
-        if (found) finalSiteId = found.id;
-      }
       if (!finalSiteId && form.site_address && sites.length > 0) {
         const found = sites.find(
           (s) => formatSiteAddress(s).toLowerCase() === form.site_address.trim().toLowerCase()
@@ -2382,39 +2275,33 @@ export default function ChallanPageView() {
         if (found) finalSiteId = found.id;
       }
 
+      const parsedChallanNumber = parseOptionalChallanNumber(form.challan_number);
       const payload = {
         challan_type: form.challan_type === 'Return' ? 'Return' : 'Taken',
         customer_name: form.customer_name.trim(),
         site_id: finalSiteId,
-        quotation_number: form.quotation_number ? Number(form.quotation_number) : null,
+        quotation_id: form.quotation_id ? Number(form.quotation_id) : null,
         customer_address: form.customer_address ? form.customer_address.trim() : null,
         mobile_number: form.mobile_number ? form.mobile_number.trim() : null,
         vehicle_no: form.vehicle_no ? form.vehicle_no.trim() : null,
+        challan_number: parsedChallanNumber.valid ? parsedChallanNumber.value : null,
         labour: Boolean(form.labour),
         oil_cleaning: Boolean(form.oil_cleaning),
         advance_payment: isReturn ? 0 : (parseFloat(form.advance_payment) || 0),
-        date_and_time: form.date_and_time ? new Date(form.date_and_time).toISOString() : null,
+        date_and_time: form.date_and_time ? toMySqlDateTime(form.date_and_time) : null,
         items: isReturn
-          ? items
-              .filter((it) => (parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0) > 0)
-              .map((it) => ({
-                material_id: Number(it.material_id),
-                qty: parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0,
-                return_qty: parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0,
-                scrap_qty: parseInt(it.scrap_qty || 0, 10) || 0,
-                remarks: it.remarks ? it.remarks.trim() : null,
-              }))
+          ? buildReturnPayloadItems(items)
           : items.map((it) => ({
               material_id: Number(it.material_id),
               qty: parseInt(it.qty, 10) || 0,
               remarks: it.remarks ? it.remarks.trim() : null,
               issue_date: form.date_and_time
-                ? (it.issue_date ? new Date(it.issue_date).toISOString() : new Date(form.date_and_time).toISOString())
-                : null,
+                ? toMySqlDateTime(it.issue_date || form.date_and_time)
+                : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
             })),
       };
 
-      const res = await fetch(`/api/challans/${activeChallan.challan_no}`, {
+      const res = await fetch(`/api/challans/${activeChallan.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -2422,12 +2309,18 @@ export default function ChallanPageView() {
 
       const data = await res.json();
       if (!res.ok || !data.success) {
+        if (data.code === 'DUPLICATE_CHALLAN_NUMBER' || res.status === 409) {
+          setFormErrors((prev) => ({
+            ...prev,
+            challan_number: data.message || 'Challan Number already exists.',
+          }));
+        }
         showToast(data.message || 'Failed to update challan.', 'error');
         return;
       }
 
       setIsEditOpen(false);
-      showToast(`Challan ${activeChallan.challan_no} updated successfully!`, 'success');
+      showToast(`Challan ${activeChallan.id} updated successfully!`, 'success');
       await fetchChallans();
     } catch (err) {
       console.error('Error updating challan:', err);
@@ -2446,7 +2339,7 @@ export default function ChallanPageView() {
     setViewLoading(true);
 
     try {
-      const res = await fetch(`/api/challans/${challan.challan_no}`);
+      const res = await fetch(`/api/challans/${challan.id}`);
       const data = await res.json();
       if (data.success && data.challan) {
         setActiveChallan(data.challan);
@@ -2462,6 +2355,7 @@ export default function ChallanPageView() {
   // ACTION: DELETE CHALLAN
   // ==========================================
   const handleOpenDelete = (challan) => {
+    if (!canDelete) return;
     setActiveChallan(challan);
     setIsDeleteOpen(true);
   };
@@ -2471,7 +2365,7 @@ export default function ChallanPageView() {
 
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/challans/${activeChallan.challan_no}`, {
+      const res = await fetch(`/api/challans/${activeChallan.id}`, {
         method: 'DELETE',
       });
 
@@ -2482,7 +2376,7 @@ export default function ChallanPageView() {
       }
 
       setIsDeleteOpen(false);
-      showToast(`Challan ${activeChallan.challan_no} deleted successfully.`, 'success');
+      showToast(`Challan ${activeChallan.id} deleted successfully.`, 'success');
       await fetchChallans();
     } catch (err) {
       console.error('Error deleting challan:', err);
@@ -2502,26 +2396,46 @@ export default function ChallanPageView() {
 
       {/* Main Challan Section */}
       <section className="ps-table-section" aria-labelledby="challans-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
-                <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
-                <path d="M9 14l2 2 4-4" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2" />
+                    <rect x="8" y="2" width="8" height="4" rx="1" ry="1" />
+                    <path d="M9 14l2 2 4-4" />
+                  </svg>
+                </div>
+                <h2 id="challans-heading" className="ps-section-title">
+                  <span>Challans</span>
+                  <span className="saas-count-pill">{challans.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Manage delivery challans, track site materials, vehicle numbers, and automatic advance payments.
+              </p>
             </div>
-            <h2 id="challans-heading" className="ps-section-title">
-              Challan Management ({challans.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreate}
+                id="create-challan-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Challan</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Manage delivery challans, track site materials, vehicle numbers, and automatic advance payments.
-          </p>
-
-          {/* Search Bar + Create Challan Button */}
-          <div className="ps-toolbar-row">
+          {/* Search Bar + Reset Button */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -2556,21 +2470,22 @@ export default function ChallanPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreate}
-              id="create-challan-btn"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Challan</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
         {/* Challans Table Card */}
-        <div className="ps-fixed-table-card" style={{ height: 'auto', minHeight: '400px' }}>
+        <div className="ps-fixed-table-card">
           {loading ? (
             <div className="um-loading-state">
               <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
@@ -2593,7 +2508,7 @@ export default function ChallanPageView() {
                   ? `No challan records found matching "${search}". Try searching by customer, site, vehicle, or challan number.`
                   : 'Start by creating your first delivery challan using the "Create Challan" button above.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreate}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -2604,160 +2519,304 @@ export default function ChallanPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="challans-data-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 110 }}>Challan Number</th>
-                    <th style={{ width: 160 }}>Date &amp; Time</th>
-                    <th>Customer Name</th>
-                    <th>Site</th>
-                    <th style={{ width: 130 }}>Vehicle Number</th>
-                    <th style={{ textAlign: 'right', width: 150 }}>Advance Payment</th>
-                    <th style={{ textAlign: 'right', width: 130 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredChallans.map((c) => (
-                    <tr key={c.challan_no} className="ps-table-row" id={`challan-row-${c.challan_no}`}>
-                      {/* Challan Number */}
-                      <td>
-                        <div style={{ display: 'flex', flexDirection: 'column', gap: 4, alignItems: 'flex-start' }}>
-                          <span className="challan-number-badge">
-                            {c.challan_no}
-                          </span>
+            <>
+              {/* Desktop Table */}
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="challans-data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 120 }}>Challan Number</th>
+                        <th style={{ width: 115 }}>Challan Type</th>
+                        <th style={{ width: 160 }}>Date &amp; Time</th>
+                        <th>Customer Name</th>
+                        <th>Site</th>
+                        <th style={{ width: 130 }}>Vehicle Number</th>
+                        <th style={{ textAlign: 'right', width: 150 }}>Advance Payment</th>
+                        <th style={{ textAlign: 'right', width: 130 }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedChallans.map((c) => (
+                        <tr key={c.id} className="ps-table-row" id={`challan-row-${c.id}`}>
+                          {/* Challan Number */}
+                          <td>
+                            {c.challan_number !== null &&
+                            c.challan_number !== undefined &&
+                            String(c.challan_number).trim() !== '' ? (
+                              <span className="challan-number-badge">
+                                {c.challan_number}
+                              </span>
+                            ) : (
+                              <span className="text-muted" style={{ fontWeight: 600 }}>-</span>
+                            )}
+                          </td>
+
+                          {/* Challan Type */}
+                          <td>
+                            {c.challan_type === 'Return' ? (
+                              <span style={{ fontSize: '0.75rem', fontWeight: 700, padding: '3px 8px', borderRadius: 9999, background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a', display: 'inline-block', whiteSpace: 'nowrap' }}>
+                                Return
+                              </span>
+                            ) : (
+                              <span style={{ fontSize: '0.75rem', fontWeight: 600, padding: '3px 8px', borderRadius: 9999, background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0', display: 'inline-block', whiteSpace: 'nowrap' }}>
+                                Taken
+                              </span>
+                            )}
+                          </td>
+
+                          {/* Date & Time */}
+                          <td>
+                            <span className="ps-info-text" style={{ fontSize: '0.84rem' }}>
+                              {formatDateTime(c.date_and_time)}
+                            </span>
+                          </td>
+
+                          {/* Customer Name */}
+                          <td>
+                            <div className="ps-name-cell">
+                              <span className="ps-party-name" style={{ fontWeight: 600 }}>
+                                {c.customer_name}
+                              </span>
+                              {c.items_count !== undefined && (
+                                <span className="ps-tag tag-unregistered" style={{ alignSelf: 'flex-start', fontSize: '0.72rem' }}>
+                                  {c.items_count} Item{c.items_count === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Site */}
+                          <td>
+                            <span className="ps-place-text" style={{ maxWidth: 220, display: 'inline-block' }}>
+                              {formatSiteAddress(c) || <span className="text-muted">—</span>}
+                            </span>
+                          </td>
+
+                          {/* Vehicle Number */}
+                          <td>
+                            <span className="ps-info-text" style={{ fontWeight: 500 }}>
+                              {c.vehicle_no ? (
+                                <span style={{ background: '#f8fafc', padding: '2px 6px', borderRadius: 4, border: '1px solid #e2e8f0', fontSize: '0.82rem' }}>
+                                  {c.vehicle_no}
+                                </span>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </span>
+                          </td>
+
+                          {/* Advance Payment */}
+                          <td style={{ textAlign: 'right' }}>
+                            {c.challan_type === 'Return' ? (
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                                <span style={{ fontSize: '0.8rem', color: '#64748b' }}>—</span>
+                                <span style={{ fontSize: '0.7rem', color: '#64748b' }}>
+                                  Return Challan
+                                </span>
+                              </div>
+                            ) : (
+                              <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
+                                <span style={{ fontWeight: 700, color: 'var(--slate-800)', fontFamily: 'monospace, var(--font-sans)' }}>
+                                  {formatCurrency(c.advance_payment || 0)}
+                                </span>
+                                {c.payment_id && (
+                                  <span style={{ fontSize: '0.7rem', color: '#059669', background: '#ecfdf5', padding: '1px 5px', borderRadius: 4, border: '1px solid #a7f3d0' }}>
+                                    Payment {c.payment_id}
+                                  </span>
+                                )}
+                              </div>
+                            )}
+                          </td>
+
+                          {/* Actions: View, Edit, Delete */}
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn view-btn"
+                                title={`View Challan ${c.id}`}
+                                onClick={() => handleOpenView(c)}
+                                id={`view-challan-${c.id}`}
+                                aria-label={`View Challan ${c.id}`}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </svg>
+                              </button>
+
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title={`Edit Challan ${c.id}`}
+                                  onClick={() => handleOpenEdit(c)}
+                                  id={`edit-challan-${c.id}`}
+                                  aria-label={`Edit Challan ${c.id}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete Challan ${c.id}`}
+                                  onClick={() => handleOpenDelete(c)}
+                                  id={`delete-challan-${c.id}`}
+                                  aria-label={`Delete Challan ${c.id}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    <line x1="10" y1="11" x2="10" y2="17" />
+                                    <line x1="14" y1="11" x2="14" y2="17" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedChallans.map((c) => {
+                  const hasChallanNo =
+                    c.challan_number !== null &&
+                    c.challan_number !== undefined &&
+                    String(c.challan_number).trim() !== '';
+                  const siteText = formatSiteAddress(c);
+                  return (
+                    <div key={`mobile-challan-${c.id}`} className="saas-mobile-card">
+                      <div className="saas-mobile-card-top">
+                        <span className="saas-mobile-id-badge">
+                          # {hasChallanNo ? c.challan_number : '-'}
+                        </span>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                           {c.challan_type === 'Return' ? (
-                            <span style={{ fontSize: '0.68rem', fontWeight: 700, padding: '2px 6px', borderRadius: 4, background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
-                              ↩ Return
+                            <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 9px', borderRadius: 9999, background: '#fef3c7', color: '#b45309', border: '1px solid #fde68a' }}>
+                              Return
                             </span>
                           ) : (
-                            <span style={{ fontSize: '0.68rem', fontWeight: 600, padding: '2px 6px', borderRadius: 4, background: '#f0f9ff', color: '#0369a1', border: '1px solid #bae6fd' }}>
+                            <span style={{ fontSize: '0.73rem', fontWeight: 700, padding: '2px 9px', borderRadius: 9999, background: '#ecfdf5', color: '#059669', border: '1px solid #a7f3d0' }}>
                               Taken
                             </span>
                           )}
+
+                          <div className="saas-mobile-card-actions">
+                            <button
+                              type="button"
+                              className="um-action-btn view-btn"
+                              title={`View Challan ${c.id}`}
+                              onClick={() => handleOpenView(c)}
+                              aria-label={`View Challan ${c.id}`}
+                            >
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                <circle cx="12" cy="12" r="3" />
+                              </svg>
+                            </button>
+                            {canEdit && (
+                              <button
+                                type="button"
+                                className="um-action-btn edit-btn"
+                                title={`Edit Challan ${c.id}`}
+                                onClick={() => handleOpenEdit(c)}
+                                aria-label={`Edit Challan ${c.id}`}
+                              >
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                </svg>
+                              </button>
+                            )}
+                            {canDelete && (
+                              <button
+                                type="button"
+                                className="um-action-btn delete-btn"
+                                title={`Delete Challan ${c.id}`}
+                                onClick={() => handleOpenDelete(c)}
+                                aria-label={`Delete Challan ${c.id}`}
+                              >
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <polyline points="3 6 5 6 21 6" />
+                                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                </svg>
+                              </button>
+                            )}
+                          </div>
                         </div>
-                      </td>
+                      </div>
 
-                      {/* Date & Time */}
-                      <td>
-                        <span className="ps-info-text" style={{ fontSize: '0.84rem' }}>
-                          {formatDateTime(c.date_and_time)}
-                        </span>
-                      </td>
-
-                      {/* Customer Name */}
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name" style={{ fontWeight: 600 }}>
+                      <div className="saas-mobile-card-lines">
+                        <div className="saas-mobile-card-line" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontWeight: 700, color: '#0f172a' }}>
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                              <circle cx="12" cy="7" r="4" />
+                            </svg>
                             {c.customer_name}
                           </span>
                           {c.items_count !== undefined && (
-                            <span className="ps-tag tag-unregistered" style={{ alignSelf: 'flex-start', fontSize: '0.72rem' }}>
+                            <span className="saas-inline-pill">
                               {c.items_count} Item{c.items_count === 1 ? '' : 's'}
                             </span>
                           )}
                         </div>
-                      </td>
 
-                      {/* Site */}
-                      <td>
-                        <span className="ps-place-text" style={{ maxWidth: 220, display: 'inline-block' }}>
-                          {c.site_display || c.site_address1 || <span className="text-muted">—</span>}
-                        </span>
-                      </td>
-
-                      {/* Vehicle Number */}
-                      <td>
-                        <span className="ps-info-text" style={{ fontWeight: 500 }}>
-                          {c.vehicle_no ? (
-                            <span style={{ background: '#f8fafc', padding: '2px 6px', borderRadius: 4, border: '1px solid #e2e8f0', fontSize: '0.82rem' }}>
-                              {c.vehicle_no}
-                            </span>
-                          ) : (
-                            <span className="text-muted">—</span>
-                          )}
-                        </span>
-                      </td>
-
-                      {/* Advance Payment */}
-                      <td style={{ textAlign: 'right' }}>
-                        {c.challan_type === 'Return' ? (
-                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-                            <span style={{ fontSize: '0.8rem', color: '#64748b' }}>—</span>
-                            <span style={{ fontSize: '0.7rem', color: '#64748b' }}>
-                              Return Challan
-                            </span>
-                          </div>
-                        ) : (
-                          <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 2 }}>
-                            <span style={{ fontWeight: 700, color: 'var(--slate-800)', fontFamily: 'monospace, var(--font-sans)' }}>
-                              {formatCurrency(c.advance_payment || 0)}
-                            </span>
-                            {c.payment_id && (
-                              <span style={{ fontSize: '0.7rem', color: '#059669', background: '#ecfdf5', padding: '1px 5px', borderRadius: 4, border: '1px solid #a7f3d0' }}>
-                                Payment {c.payment_id}
-                              </span>
-                            )}
+                        {siteText && (
+                          <div className="saas-mobile-card-line">
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                              <circle cx="12" cy="10" r="3" />
+                            </svg>
+                            <span>{siteText}</span>
                           </div>
                         )}
-                      </td>
 
-                      {/* Actions: View, Edit, Delete */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end', gap: '6px' }}>
-                          {/* View Action */}
-                          <button
-                            type="button"
-                            className="um-action-btn view-btn"
-                            title={`View Challan ${c.challan_no}`}
-                            onClick={() => handleOpenView(c)}
-                            id={`view-challan-${c.challan_no}`}
-                            aria-label={`View Challan ${c.challan_no}`}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                              <circle cx="12" cy="12" r="3" />
+                        <div className="saas-mobile-card-footer">
+                          <span className="saas-mobile-card-line" style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                            <svg className="saas-mobile-card-line-icon" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <rect x="3" y="4" width="18" height="18" rx="2" ry="2" />
+                              <line x1="16" y1="2" x2="16" y2="6" />
+                              <line x1="8" y1="2" x2="8" y2="6" />
+                              <line x1="3" y1="10" x2="21" y2="10" />
                             </svg>
-                          </button>
+                            {formatDateTime(c.date_and_time)}
+                          </span>
 
-                          {/* Edit Action */}
-                          <button
-                            type="button"
-                            className="um-action-btn edit-btn"
-                            title={`Edit Challan ${c.challan_no}`}
-                            onClick={() => handleOpenEdit(c)}
-                            id={`edit-challan-${c.challan_no}`}
-                            aria-label={`Edit Challan ${c.challan_no}`}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                            </svg>
-                          </button>
-
-                          {/* Delete Action */}
-                          <button
-                            type="button"
-                            className="um-action-btn delete-btn"
-                            title={`Delete Challan ${c.challan_no}`}
-                            onClick={() => handleOpenDelete(c)}
-                            id={`delete-challan-${c.challan_no}`}
-                            aria-label={`Delete Challan ${c.challan_no}`}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <polyline points="3 6 5 6 21 6" />
-                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                              <line x1="10" y1="11" x2="10" y2="17" />
-                              <line x1="14" y1="11" x2="14" y2="17" />
-                            </svg>
-                          </button>
+                          <span className="saas-mobile-amount">
+                            {c.challan_type === 'Return'
+                              ? 'Return'
+                              : formatCurrency(c.advance_payment || 0)}
+                          </span>
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              <TablePaginationBar
+                totalItems={filteredChallans.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="entries"
+              />
+            </>
           )}
         </div>
       </section>
@@ -2789,7 +2848,7 @@ export default function ChallanPageView() {
                 </div>
                 <div>
                   <h3 id="challan-modal-title" className="um-modal-title">
-                    {isEditOpen ? `Edit Challan ${form.challan_no}` : 'Create New Challan'}
+                    {isEditOpen ? `Edit Challan ${form.id}` : 'Create New Challan'}
                   </h3>
                   <p className="um-modal-subtitle">
                     {isEditOpen
@@ -2846,7 +2905,7 @@ export default function ChallanPageView() {
                     <input
                       type="text"
                       className="um-form-input no-icon"
-                      value={isEditOpen ? form.challan_no : 'Auto-generated'}
+                      value={isEditOpen ? form.id : 'Auto-generated'}
                       readOnly
                       disabled
                       style={{
@@ -2910,213 +2969,6 @@ export default function ChallanPageView() {
                   </div>
                 </div>
 
-                {/* Return Mode: Select Site dropdown (Positioned above Customer Name & Quotation Number) */}
-                {form.challan_type === 'Return' && (
-                  <div style={{ marginBottom: 14 }}>
-                    <div className="um-form-group combobox-container" ref={returnSiteComboboxRef} style={{ position: 'relative' }}>
-                      <label className="um-form-label" htmlFor="challan-return-select-site-input">
-                        Select Site
-                        <span className="required-badge">* Required</span>
-                        {sitesLoading && (
-                          <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                            <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                            Loading sites...
-                          </span>
-                        )}
-                      </label>
-
-                      <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
-                        <input
-                          id="challan-return-select-site-input"
-                          type="text"
-                          role="combobox"
-                          aria-autocomplete="list"
-                          aria-expanded={returnSiteComboboxOpen}
-                          aria-haspopup="listbox"
-                          autoComplete="off"
-                          className={`um-form-input no-icon ${formErrors.site_address ? 'has-error' : ''}`}
-                          style={{
-                            paddingRight: form.site_address ? '60px' : '36px',
-                          }}
-                          title={form.site_address || ''}
-                          placeholder={
-                            sitesLoading
-                              ? "Loading sites..."
-                              : allSitesList.length === 0
-                              ? "No sites available"
-                              : "Search or select site..."
-                          }
-                          value={form.site_address || ''}
-                          onChange={handleReturnSiteChange}
-                          onFocus={() => {
-                            setReturnSiteComboboxOpen(true);
-                            setReturnSiteHighlightedIndex(-1);
-                          }}
-                          onBlur={handleReturnSiteBlur}
-                          onKeyDown={handleReturnSiteKeyDown}
-                        />
-
-                        <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                          {form.site_address && (
-                            <button
-                              type="button"
-                              className="combobox-clear-btn"
-                              title="Clear site"
-                              aria-label="Clear site"
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                handleClearReturnSite(true);
-                              }}
-                              onClick={(e) => {
-                                e.preventDefault();
-                                handleClearReturnSite(true);
-                              }}
-                              style={{
-                                background: 'transparent',
-                                border: 'none',
-                                cursor: 'pointer',
-                                padding: '4px',
-                                color: '#94a3b8',
-                                display: 'flex',
-                                alignItems: 'center',
-                                borderRadius: '4px',
-                              }}
-                            >
-                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                <line x1="18" y1="6" x2="6" y2="18" />
-                                <line x1="6" y1="6" x2="18" y2="18" />
-                              </svg>
-                            </button>
-                          )}
-
-                          <button
-                            type="button"
-                            className="combobox-toggle-btn"
-                            title={returnSiteComboboxOpen ? "Close list" : "Open site list"}
-                            aria-label={returnSiteComboboxOpen ? "Close list" : "Open site list"}
-                            tabIndex={-1}
-                            onMouseDown={(e) => {
-                              e.preventDefault();
-                              setReturnSiteComboboxOpen((prev) => !prev);
-                            }}
-                            style={{
-                              background: 'transparent',
-                              border: 'none',
-                              cursor: 'pointer',
-                              padding: '4px',
-                              color: '#64748b',
-                              display: 'flex',
-                              alignItems: 'center',
-                              borderRadius: '4px',
-                            }}
-                          >
-                            <svg
-                              width="16"
-                              height="16"
-                              viewBox="0 0 24 24"
-                              fill="none"
-                              stroke="currentColor"
-                              strokeWidth="2"
-                              strokeLinecap="round"
-                              strokeLinejoin="round"
-                              style={{
-                                transform: returnSiteComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                transition: 'transform 0.15s ease',
-                              }}
-                            >
-                              <polyline points="6 9 12 15 18 9" />
-                            </svg>
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Dropdown Options List */}
-                      {returnSiteComboboxOpen && (
-                        <div
-                          className="combobox-dropdown-menu"
-                          role="listbox"
-                          style={{
-                            position: 'absolute',
-                            top: 'calc(100% + 4px)',
-                            left: 0,
-                            right: 0,
-                            background: '#ffffff',
-                            borderRadius: '8px',
-                            border: '1.5px solid #cbd5e1',
-                            boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-                            zIndex: 1050,
-                            maxHeight: '220px',
-                            overflowY: 'auto',
-                            padding: '4px 0',
-                          }}
-                        >
-                          {filteredReturnSites.length > 0 ? (
-                            filteredReturnSites.map((siteItem, idx) => {
-                              const isSelected = form.site_address?.trim() === siteItem.formattedAddress;
-                              const isHighlighted = idx === returnSiteHighlightedIndex;
-
-                              return (
-                                <div
-                                  key={siteItem.id || idx}
-                                  role="option"
-                                  aria-selected={isSelected}
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    handleSelectReturnSite(siteItem);
-                                  }}
-                                  onMouseEnter={() => setReturnSiteHighlightedIndex(idx)}
-                                  style={{
-                                    padding: '8px 14px',
-                                    fontSize: '0.86rem',
-                                    color: isSelected ? '#1d4ed8' : '#1e293b',
-                                    fontWeight: isSelected ? 600 : 400,
-                                    background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
-                                    cursor: 'pointer',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'space-between',
-                                    gap: 8,
-                                    transition: 'background 0.1s ease',
-                                    lineHeight: 1.35,
-                                  }}
-                                >
-                                  <span style={{ wordBreak: 'break-word' }}>
-                                    {siteItem.formattedAddress}
-                                    {siteItem.raw?.party_name && (
-                                      <span style={{ marginLeft: 8, fontSize: '0.78rem', color: '#64748b', fontWeight: 500 }}>
-                                        ({siteItem.raw.party_name})
-                                      </span>
-                                    )}
-                                  </span>
-                                  {isSelected && (
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                                      <polyline points="20 6 9 17 4 12" />
-                                    </svg>
-                                  )}
-                                </div>
-                              );
-                            })
-                          ) : (
-                            <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                              {sitesLoading ? (
-                                <span>Loading sites...</span>
-                              ) : allSitesList.length === 0 ? (
-                                <span>No sites available. You can add sites in the Sites page.</span>
-                              ) : (
-                                <span>No matching site found.</span>
-                              )}
-                            </div>
-                          )}
-                        </div>
-                      )}
-
-                      {formErrors.site_address && (
-                        <span className="um-input-error">{formErrors.site_address}</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-
                     {/* Row 1: Customer Name (Searchable Combobox) & Quotation Number (Optional) */}
                     <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 14 }}>
                       {/* Customer Name Combobox */}
@@ -3166,8 +3018,11 @@ export default function ChallanPageView() {
                                 aria-label="Clear selection"
                                 onMouseDown={(e) => {
                                   e.preventDefault();
+                                  selectedPartyIdRef.current = null;
+                                  customerNameValRef.current = '';
                                   setForm((prev) => ({
                                     ...prev,
+                                    party_id: null,
                                     customer_name: '',
                                     customer_address: '',
                                     mobile_number: '',
@@ -3175,6 +3030,10 @@ export default function ChallanPageView() {
                                     site_id: null,
                                   }));
                                   setSitesList([]);
+                                  if (form.challan_type === 'Return') {
+                                    setItems([]);
+                                    setReturnableMaterialsError(null);
+                                  }
                                   setComboboxOpen(true);
                                   setHighlightedIndex(-1);
                                 }}
@@ -3257,19 +3116,26 @@ export default function ChallanPageView() {
                               padding: '4px 0',
                             }}
                           >
-                            {filteredPartyNames.length > 0 ? (
-                              filteredPartyNames.map((partyName, idx) => {
-                                const isSelected = form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
+                            {filteredPartyOptions.length > 0 ? (
+                              filteredPartyOptions.map((party, idx) => {
+                                const partyName = party.party_name;
+                                const isSelected = form.party_id
+                                  ? String(form.party_id) === String(party.id)
+                                  : form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
                                 const isHighlighted = idx === highlightedIndex;
+                                const isDuplicate = duplicatePartyNames.has(partyName.toLowerCase());
+                                const duplicateHint = isDuplicate
+                                  ? [party.place, party.mobile].filter(Boolean).join(' • ') || `ID #${party.id}`
+                                  : '';
 
                                 return (
                                   <div
-                                    key={partyName}
+                                    key={party.id || `${partyName}-${idx}`}
                                     role="option"
                                     aria-selected={isSelected}
                                     onMouseDown={(e) => {
                                       e.preventDefault();
-                                      handleSelectParty(partyName);
+                                      handleSelectParty(party);
                                     }}
                                     onMouseEnter={() => setHighlightedIndex(idx)}
                                     style={{
@@ -3282,12 +3148,20 @@ export default function ChallanPageView() {
                                       display: 'flex',
                                       alignItems: 'center',
                                       justifyContent: 'space-between',
+                                      gap: 8,
                                       transition: 'background 0.1s ease',
                                     }}
                                   >
-                                    <span>{partyName}</span>
+                                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                      <span>{partyName}</span>
+                                      {duplicateHint && (
+                                        <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 400 }}>
+                                          ({duplicateHint})
+                                        </span>
+                                      )}
+                                    </span>
                                     {isSelected && (
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                                         <polyline points="20 6 9 17 4 12" />
                                       </svg>
                                     )}
@@ -3296,7 +3170,7 @@ export default function ChallanPageView() {
                               })
                             ) : (
                               <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                                {partyNames.length === 0 && !partiesLoading ? (
+                                {partyOptions.length === 0 && !partiesLoading ? (
                                   <span>No parties available in database. Please create a party first.</span>
                                 ) : (
                                   <>
@@ -3334,7 +3208,7 @@ export default function ChallanPageView() {
                               opacity: (isEditOpen || form.challan_type === 'Return') ? 0.7 : 1,
                             }}
                           >
-                            {isEditOpen ? (form.quotation_number ? 'Assigned' : 'None') : (form.challan_type === 'Return' ? 'Disabled' : 'Optional')}
+                            {isEditOpen ? (form.quotation_id ? 'Assigned' : 'None') : (form.challan_type === 'Return' ? 'Disabled' : 'Optional')}
                           </span>
                           {quotationFetching && (
                             <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -3355,16 +3229,16 @@ export default function ChallanPageView() {
                             autoComplete="off"
                             className="um-form-input no-icon"
                             style={{
-                              paddingRight: !isEditOpen && form.challan_type !== 'Return' && (form.quotation_number || quotationSearch) ? '60px' : '36px',
+                              paddingRight: !isEditOpen && form.challan_type !== 'Return' && (form.quotation_id || quotationSearch) ? '60px' : '36px',
                               background: (isEditOpen || form.challan_type === 'Return') ? '#f8fafc' : '#ffffff',
                               cursor: (isEditOpen || form.challan_type === 'Return') ? 'not-allowed' : (quotationFetching ? 'not-allowed' : 'text'),
-                              color: isEditOpen ? (form.quotation_number ? '#0369a1' : '#64748b') : (form.challan_type === 'Return' ? '#94a3b8' : undefined),
-                              fontWeight: isEditOpen && form.quotation_number ? 600 : undefined,
+                              color: isEditOpen ? (form.quotation_id ? '#0369a1' : '#64748b') : (form.challan_type === 'Return' ? '#94a3b8' : undefined),
+                              fontWeight: isEditOpen && form.quotation_id ? 600 : undefined,
                               borderColor: (isEditOpen || form.challan_type === 'Return') ? '#e2e8f0' : undefined,
                             }}
                             placeholder={
                               isEditOpen
-                                ? (form.quotation_number ? "" : "None (Standalone Challan)")
+                                ? (form.quotation_id ? "" : "None (Standalone Challan)")
                                 : (form.challan_type === 'Return'
                                     ? "Not applicable for Return Challan"
                                     : (quotationFetching ? "Fetching quotation..." : "Search quotation number or customer (or None)..."))
@@ -3382,7 +3256,7 @@ export default function ChallanPageView() {
                           />
 
                           <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            {!isEditOpen && form.challan_type !== 'Return' && (form.quotation_number || quotationSearch) && !quotationFetching && (
+                            {!isEditOpen && form.challan_type !== 'Return' && (form.quotation_id || quotationSearch) && !quotationFetching && (
                               <button
                                 type="button"
                                 className="combobox-clear-btn"
@@ -3493,7 +3367,7 @@ export default function ChallanPageView() {
                             {(!quotationSearch.trim() || 'none'.includes(quotationSearch.trim().toLowerCase())) && (
                               <div
                                 role="option"
-                                aria-selected={!form.quotation_number}
+                                aria-selected={!form.quotation_id}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
                                   handleSelectQuotationOption('');
@@ -3502,9 +3376,9 @@ export default function ChallanPageView() {
                                 style={{
                                   padding: '8px 14px',
                                   fontSize: '0.86rem',
-                                  color: !form.quotation_number ? '#1d4ed8' : '#334155',
-                                  fontWeight: !form.quotation_number ? 600 : 400,
-                                  background: quotationHighlightedIndex === 0 ? '#f1f5f9' : !form.quotation_number ? '#eff6ff' : 'transparent',
+                                  color: !form.quotation_id ? '#1d4ed8' : '#334155',
+                                  fontWeight: !form.quotation_id ? 600 : 400,
+                                  background: quotationHighlightedIndex === 0 ? '#f1f5f9' : !form.quotation_id ? '#eff6ff' : 'transparent',
                                   cursor: 'pointer',
                                   display: 'flex',
                                   alignItems: 'center',
@@ -3516,7 +3390,7 @@ export default function ChallanPageView() {
                                   <span style={{ fontWeight: 600 }}>None</span>
                                   <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>(Standalone Challan)</span>
                                 </div>
-                                {!form.quotation_number && (
+                                {!form.quotation_id && (
                                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                     <polyline points="20 6 9 17 4 12" />
                                   </svg>
@@ -3527,19 +3401,19 @@ export default function ChallanPageView() {
                             {/* Filtered Quotations */}
                             {filteredQuotations.length > 0 ? (
                               filteredQuotations.map((q, idx) => {
-                                const isSelected = String(form.quotation_number) === String(q.quotation_number);
+                                const isSelected = String(form.quotation_id) === String(q.id);
                                 const showNone = !quotationSearch.trim() || 'none'.includes(quotationSearch.trim().toLowerCase());
                                 const itemIndex = showNone ? idx + 1 : idx;
                                 const isHighlighted = itemIndex === quotationHighlightedIndex;
 
                                 return (
                                   <div
-                                    key={q.quotation_number}
+                                    key={q.id}
                                     role="option"
                                     aria-selected={isSelected}
                                     onMouseDown={(e) => {
                                       e.preventDefault();
-                                      handleSelectQuotationOption(String(q.quotation_number));
+                                      handleSelectQuotationOption(String(q.id));
                                     }}
                                     onMouseEnter={() => setQuotationHighlightedIndex(itemIndex)}
                                     style={{
@@ -3555,7 +3429,7 @@ export default function ChallanPageView() {
                                     }}
                                   >
                                     <div>
-                                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{q.quotation_number}</span>
+                                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{q.id}</span>
                                       <span style={{ color: '#475569', marginLeft: 6 }}>— {q.customer_name}</span>
                                       {q.project_name && (
                                         <span style={{ color: '#64748b', fontSize: '0.8rem', marginLeft: 6 }}>
@@ -3624,227 +3498,238 @@ export default function ChallanPageView() {
                       </div>
                     </div>
 
-                    {/* Row 3: Site (Directly Below Customer Address) & Vehicle Number */}
+                    {/* Row 3: Site Address, Vehicle Number & Challan Number */}
                     <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 18 }}>
                       {/* Site Address Combobox (Directly Below Customer Address) */}
                       <div className="um-form-group combobox-container" ref={siteComboboxRef} style={{ position: 'relative' }}>
                         <label className="um-form-label" htmlFor="challan-site-address-input">
                           Site Address
-                          <span className="required-badge">* Required</span>
-                          {sitesLoading && (
-                            <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                              Loading sites...
-                            </span>
+                          {form.challan_type === 'Return' ? (
+                            <span className="optional-badge">Optional</span>
+                          ) : (
+                            <span className="required-badge">* Required</span>
                           )}
-                        </label>
+                          {sitesLoading && (
+                              <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                                <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
+                                Loading sites...
+                              </span>
+                            )}
+                          </label>
 
-                        <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
-                          <input
-                            id="challan-site-address-input"
-                            type="text"
-                            role="combobox"
-                            aria-autocomplete="list"
-                            aria-expanded={siteComboboxOpen}
-                            aria-haspopup="listbox"
-                            autoComplete="off"
-                            className={`um-form-input no-icon ${formErrors.site_address ? 'has-error' : ''}`}
-                            style={{
-                              paddingRight: form.site_address ? '60px' : '36px',
-                            }}
-                            title={form.site_address || ''}
-                            placeholder={
-                              !form.customer_name
-                                ? "Select customer name first..."
-                                : sitesLoading
-                                ? "Loading sites..."
-                                : sitesList.length === 0
-                                ? "No sites available for this customer"
-                                : "Search or select site address..."
-                            }
-                            value={form.site_address}
-                            onChange={handleSiteAddressChange}
-                            onFocus={() => {
-                              setSiteComboboxOpen(true);
-                              setSiteHighlightedIndex(-1);
-                            }}
-                            onBlur={handleSiteAddressBlur}
-                            onKeyDown={handleSiteAddressKeyDown}
-                          />
+                          <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
+                            <input
+                              id="challan-site-address-input"
+                              type="text"
+                              role="combobox"
+                              aria-autocomplete="list"
+                              aria-expanded={siteComboboxOpen}
+                              aria-haspopup="listbox"
+                              autoComplete="off"
+                              className={`um-form-input no-icon ${formErrors.site_address ? 'has-error' : ''}`}
+                              style={{
+                                paddingRight: form.site_address ? '60px' : '36px',
+                              }}
+                              title={form.site_address || ''}
+                              placeholder={
+                                !form.customer_name
+                                  ? "Select customer name first..."
+                                  : sitesLoading
+                                  ? "Loading sites..."
+                                  : sitesList.length === 0
+                                  ? "No sites available for this customer"
+                                  : "Search or select site address..."
+                              }
+                              value={form.site_address}
+                              onChange={handleSiteAddressChange}
+                              onFocus={() => {
+                                setSiteComboboxOpen(true);
+                                setSiteHighlightedIndex(-1);
+                              }}
+                              onBlur={handleSiteAddressBlur}
+                              onKeyDown={handleSiteAddressKeyDown}
+                            />
 
-                          <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            {form.site_address && (
+                            <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
+                              {form.site_address && (
+                                <button
+                                  type="button"
+                                  className="combobox-clear-btn"
+                                  title="Clear site address"
+                                  aria-label="Clear site address"
+                                  onMouseDown={(e) => {
+                                    e.preventDefault();
+                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
+                                    setSiteComboboxOpen(true);
+                                    setSiteHighlightedIndex(-1);
+                                    if (form.challan_type === 'Return') {
+                                      fetchReturnableMaterials(
+                                        { partyId: form.party_id, customerName: form.customer_name },
+                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+                                      );
+                                    }
+                                  }}
+                                  onClick={(e) => {
+                                    e.preventDefault();
+                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
+                                    setSiteComboboxOpen(true);
+                                    setSiteHighlightedIndex(-1);
+                                    if (form.challan_type === 'Return') {
+                                      fetchReturnableMaterials(
+                                        { partyId: form.party_id, customerName: form.customer_name },
+                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+                                      );
+                                    }
+                                  }}
+                                  style={{
+                                    background: 'transparent',
+                                    border: 'none',
+                                    cursor: 'pointer',
+                                    padding: '4px',
+                                    color: '#94a3b8',
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    borderRadius: '4px',
+                                  }}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                    <line x1="18" y1="6" x2="6" y2="18" />
+                                    <line x1="6" y1="6" x2="18" y2="18" />
+                                  </svg>
+                                </button>
+                              )}
+
                               <button
                                 type="button"
-                                className="combobox-clear-btn"
-                                title="Clear site address"
-                                aria-label="Clear site address"
+                                className="combobox-toggle-btn"
+                                title={siteComboboxOpen ? "Close list" : "Open site list"}
+                                aria-label={siteComboboxOpen ? "Close list" : "Open site list"}
+                                tabIndex={-1}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  if (isCreateOpen && form.challan_type === 'Return') {
-                                    handleClearReturnSite(false);
-                                  } else {
-                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
-                                    setSiteComboboxOpen(true);
-                                    setSiteHighlightedIndex(-1);
-                                  }
-                                }}
-                                onClick={(e) => {
-                                  e.preventDefault();
-                                  if (isCreateOpen && form.challan_type === 'Return') {
-                                    handleClearReturnSite(false);
-                                  } else {
-                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
-                                    setSiteComboboxOpen(true);
-                                    setSiteHighlightedIndex(-1);
-                                  }
+                                  setSiteComboboxOpen((prev) => !prev);
                                 }}
                                 style={{
                                   background: 'transparent',
                                   border: 'none',
                                   cursor: 'pointer',
                                   padding: '4px',
-                                  color: '#94a3b8',
+                                  color: '#64748b',
                                   display: 'flex',
                                   alignItems: 'center',
                                   borderRadius: '4px',
                                 }}
                               >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <line x1="18" y1="6" x2="6" y2="18" />
-                                  <line x1="6" y1="6" x2="18" y2="18" />
+                                <svg
+                                  width="16"
+                                  height="16"
+                                  viewBox="0 0 24 24"
+                                  fill="none"
+                                  stroke="currentColor"
+                                  strokeWidth="2"
+                                  strokeLinecap="round"
+                                  strokeLinejoin="round"
+                                  style={{
+                                    transform: siteComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                                    transition: 'transform 0.15s ease',
+                                  }}
+                                >
+                                  <polyline points="6 9 12 15 18 9" />
                                 </svg>
                               </button>
-                            )}
+                            </div>
+                          </div>
 
-                            <button
-                              type="button"
-                              className="combobox-toggle-btn"
-                              title={siteComboboxOpen ? "Close list" : "Open site list"}
-                              aria-label={siteComboboxOpen ? "Close list" : "Open site list"}
-                              tabIndex={-1}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setSiteComboboxOpen((prev) => !prev);
-                              }}
+                          {/* Dropdown Options List */}
+                          {siteComboboxOpen && (
+                            <div
+                              className="combobox-dropdown-menu"
+                              role="listbox"
                               style={{
-                                background: 'transparent',
-                                border: 'none',
-                                cursor: 'pointer',
-                                padding: '4px',
-                                color: '#64748b',
-                                display: 'flex',
-                                alignItems: 'center',
-                                borderRadius: '4px',
+                                position: 'absolute',
+                                top: 'calc(100% + 4px)',
+                                left: 0,
+                                right: 0,
+                                background: '#ffffff',
+                                borderRadius: '8px',
+                                border: '1.5px solid #cbd5e1',
+                                boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
+                                zIndex: 1050,
+                                maxHeight: '220px',
+                                overflowY: 'auto',
+                                padding: '4px 0',
                               }}
                             >
-                              <svg
-                                width="16"
-                                height="16"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                style={{
-                                  transform: siteComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                  transition: 'transform 0.15s ease',
-                                }}
-                              >
-                                <polyline points="6 9 12 15 18 9" />
-                              </svg>
-                            </button>
-                          </div>
+                              {filteredSiteAddresses.length > 0 ? (
+                                filteredSiteAddresses.map((siteItem, idx) => {
+                                  const isSelected = form.site_address?.trim() === siteItem.formattedAddress;
+                                  const isHighlighted = idx === siteHighlightedIndex;
+
+                                  return (
+                                    <div
+                                      key={siteItem.id || idx}
+                                      role="option"
+                                      aria-selected={isSelected}
+                                      onMouseDown={(e) => {
+                                        e.preventDefault();
+                                        handleSelectSiteAddress(siteItem);
+                                      }}
+                                      onMouseEnter={() => setSiteHighlightedIndex(idx)}
+                                      style={{
+                                        padding: '8px 14px',
+                                        fontSize: '0.86rem',
+                                        color: isSelected ? '#1d4ed8' : '#1e293b',
+                                        fontWeight: isSelected ? 600 : 400,
+                                        background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
+                                        cursor: 'pointer',
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'space-between',
+                                        gap: 8,
+                                        transition: 'background 0.1s ease',
+                                        lineHeight: 1.35,
+                                      }}
+                                    >
+                                      <span style={{ wordBreak: 'break-word' }}>{siteItem.formattedAddress}</span>
+                                      {isSelected && (
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                          <polyline points="20 6 9 17 4 12" />
+                                        </svg>
+                                      )}
+                                    </div>
+                                  );
+                                })
+                              ) : (
+                                <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
+                                  {!form.customer_name ? (
+                                    <span>Please select a Customer Name first to view sites.</span>
+                                  ) : sitesLoading ? (
+                                    <span>Loading site addresses...</span>
+                                  ) : sitesList.length === 0 ? (
+                                    <span>No sites registered for this customer. You can add sites in the Sites page.</span>
+                                  ) : (
+                                    <span>No matching site address found.</span>
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {formErrors.site_address && (
+                            <span className="um-input-error">{formErrors.site_address}</span>
+                          )}
                         </div>
-
-                        {/* Dropdown Options List */}
-                        {siteComboboxOpen && (
-                          <div
-                            className="combobox-dropdown-menu"
-                            role="listbox"
-                            style={{
-                              position: 'absolute',
-                              top: 'calc(100% + 4px)',
-                              left: 0,
-                              right: 0,
-                              background: '#ffffff',
-                              borderRadius: '8px',
-                              border: '1.5px solid #cbd5e1',
-                              boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-                              zIndex: 1050,
-                              maxHeight: '220px',
-                              overflowY: 'auto',
-                              padding: '4px 0',
-                            }}
-                          >
-                            {filteredSiteAddresses.length > 0 ? (
-                              filteredSiteAddresses.map((siteItem, idx) => {
-                                const isSelected = form.site_address?.trim() === siteItem.formattedAddress;
-                                const isHighlighted = idx === siteHighlightedIndex;
-
-                                return (
-                                  <div
-                                    key={siteItem.id || idx}
-                                    role="option"
-                                    aria-selected={isSelected}
-                                    onMouseDown={(e) => {
-                                      e.preventDefault();
-                                      handleSelectSiteAddress(siteItem);
-                                    }}
-                                    onMouseEnter={() => setSiteHighlightedIndex(idx)}
-                                    style={{
-                                      padding: '8px 14px',
-                                      fontSize: '0.86rem',
-                                      color: isSelected ? '#1d4ed8' : '#1e293b',
-                                      fontWeight: isSelected ? 600 : 400,
-                                      background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
-                                      cursor: 'pointer',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      gap: 8,
-                                      transition: 'background 0.1s ease',
-                                      lineHeight: 1.35,
-                                    }}
-                                  >
-                                    <span style={{ wordBreak: 'break-word' }}>{siteItem.formattedAddress}</span>
-                                    {isSelected && (
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                    )}
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                                {!form.customer_name ? (
-                                  <span>Please select a Customer Name first to view sites.</span>
-                                ) : sitesLoading ? (
-                                  <span>Loading site addresses...</span>
-                                ) : sitesList.length === 0 ? (
-                                  <span>No sites registered for this customer. You can add sites in the Sites page.</span>
-                                ) : (
-                                  <span>No matching site address found.</span>
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        )}
-
-                        {formErrors.site_address && (
-                          <span className="um-input-error">{formErrors.site_address}</span>
-                        )}
-                      </div>
 
                       {/* Vehicle Number */}
                       <div className="um-form-group">
-                        <label className="um-form-label">
+                        <label className="um-form-label" htmlFor="challan-vehicle-no-input">
                           Vehicle Number
                           <span className="optional-badge">Optional</span>
                         </label>
                         <input
+                          id="challan-vehicle-no-input"
                           type="text"
                           className="um-form-input no-icon"
                           placeholder=""
@@ -3852,6 +3737,38 @@ export default function ChallanPageView() {
                           onChange={(e) => setForm({ ...form, vehicle_no: e.target.value })}
                           maxLength={30}
                         />
+                      </div>
+
+                      {/* Challan Number */}
+                      <div className="um-form-group">
+                        <label className="um-form-label" htmlFor="challan-number-input">
+                          Challan Number
+                          <span className="optional-badge">Optional</span>
+                        </label>
+                        <input
+                          id="challan-number-input"
+                          type="number"
+                          step="1"
+                          min="0"
+                          className={`um-form-input no-icon ${formErrors.challan_number ? 'has-error' : ''}`}
+                          placeholder="Enter challan number..."
+                          value={form.challan_number}
+                          onKeyDown={(e) => {
+                            if (['.', 'e', 'E', '+', '-'].includes(e.key)) {
+                              e.preventDefault();
+                            }
+                          }}
+                          onChange={(e) => {
+                            const digitsOnly = e.target.value.replace(/[^0-9]/g, '');
+                            setForm((prev) => ({ ...prev, challan_number: digitsOnly }));
+                            if (formErrors.challan_number) {
+                              setFormErrors((prev) => ({ ...prev, challan_number: null }));
+                            }
+                          }}
+                        />
+                        {formErrors.challan_number && (
+                          <span className="um-input-error">{formErrors.challan_number}</span>
+                        )}
                       </div>
                     </div>
 
@@ -3882,15 +3799,15 @@ export default function ChallanPageView() {
                         )}
 
                         <div className="quotation-items-table-wrap" style={{ minHeight: '140px', overflowX: 'auto', overflowY: 'auto', maxHeight: '420px', width: '100%' }}>
-                          {!form.site_id && !form.site_address ? (
+                          {!form.customer_name?.trim() ? (
                             <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
                               <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ margin: '0 auto 10px', display: 'block' }}>
-                                <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                                <circle cx="12" cy="10" r="3" />
+                                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                                <circle cx="12" cy="7" r="4" />
                               </svg>
-                              <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>Select a Site to Load Returnable Materials</div>
+                              <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>Select a Customer Name to Load Returnable Materials</div>
                               <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                                Historical Taken and Return challans for the selected site will be retrieved automatically to compute outstanding balances.
+                                Historical Taken and Return challans for the selected customer will be retrieved automatically to compute outstanding balances.
                               </div>
                             </div>
                           ) : returnableMaterialsLoading ? (
@@ -3907,11 +3824,11 @@ export default function ChallanPageView() {
                               </svg>
                               <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>No Returnable Materials Found</div>
                               <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                                This site currently has no outstanding materials with a positive balance available for return.
+                                This customer currently has no outstanding materials with a positive balance available for return.
                               </div>
                             </div>
                           ) : (
-                            <table className="quotation-items-table" style={{ width: '100%', minWidth: '700px', borderCollapse: 'collapse' }}>
+                            <table className="quotation-items-table" style={{ width: '100%', minWidth: '810px', borderCollapse: 'collapse' }}>
                               <thead>
                                 <tr>
                                   <th style={{ width: 44, textAlign: 'center' }}>#</th>
@@ -3919,15 +3836,29 @@ export default function ChallanPageView() {
                                   <th style={{ width: 110, textAlign: 'center' }}>Taken Qty</th>
                                   <th style={{ width: 110, textAlign: 'center' }}>Return Qty</th>
                                   <th style={{ width: 110, textAlign: 'center' }}>Scrap Qty</th>
+                                  <th style={{ width: 110, textAlign: 'center' }}>Excess Qty</th>
                                   <th style={{ minWidth: 160 }}>Remarks</th>
                                 </tr>
                               </thead>
                               <tbody>
                                 {items.map((it, idx) => {
+                                  const hasTakenQty =
+                                    it.taken_qty !== null &&
+                                    it.taken_qty !== undefined &&
+                                    String(it.taken_qty).trim() !== '';
+                                  const hasExcessQty =
+                                    it.excess_qty !== null &&
+                                    it.excess_qty !== undefined &&
+                                    String(it.excess_qty).trim() !== '';
                                   const takenQty = Number(it.taken_qty) || 0;
                                   const returnQtyNum = parseInt(it.return_qty, 10) || 0;
                                   const scrapQtyNum = parseInt(it.scrap_qty, 10) || 0;
-                                  const isReturnOver = returnQtyNum > takenQty || returnQtyNum < 0;
+                                  const excessQtyNum = hasExcessQty ? getItemExcessQty(it) : 0;
+                                  const isReturnInvalid =
+                                    it.return_qty !== null &&
+                                    it.return_qty !== undefined &&
+                                    String(it.return_qty).trim() !== '' &&
+                                    (isNaN(parseInt(it.return_qty, 10)) || parseInt(it.return_qty, 10) < 0);
                                   const isScrapOver = scrapQtyNum > returnQtyNum || scrapQtyNum < 0;
 
                                   return (
@@ -3959,7 +3890,7 @@ export default function ChallanPageView() {
                                             cursor: 'default',
                                             border: '1px solid #cbd5e1',
                                           }}
-                                          value={takenQty}
+                                          value={hasTakenQty ? takenQty : ''}
                                           title="Current outstanding balance eligible for return"
                                         />
                                       </td>
@@ -3970,22 +3901,31 @@ export default function ChallanPageView() {
                                           type="number"
                                           step="1"
                                           min="0"
-                                          max={takenQty}
-                                          className={`quotation-table-input ${isReturnOver ? 'has-error' : ''}`}
+                                          className={`quotation-table-input ${isReturnInvalid ? 'has-error' : ''}`}
                                           style={{
                                             textAlign: 'center',
                                             fontWeight: 700,
                                             color: returnQtyNum > 0 ? '#1d4ed8' : '#64748b',
                                             backgroundColor: returnQtyNum > 0 ? '#eff6ff' : '#ffffff',
-                                            borderColor: isReturnOver ? '#ef4444' : undefined,
+                                            borderColor: isReturnInvalid ? '#ef4444' : undefined,
                                           }}
-                                          placeholder="0"
-                                          value={it.return_qty ?? '0'}
+                                          placeholder=""
+                                          value={it.return_qty ?? ''}
                                           onChange={(e) => {
-                                            const val = e.target.value;
+                                            const rawVal = e.target.value;
+                                            const nextRet = rawVal === '' ? null : rawVal;
                                             setItems((prev) => {
                                               const next = [...prev];
-                                              next[idx] = { ...next[idx], return_qty: val };
+                                              const cur = next[idx];
+                                              const newExcess =
+                                                nextRet === null
+                                                  ? null
+                                                  : String(calcExcessQty(nextRet, cur.taken_qty));
+                                              next[idx] = {
+                                                ...cur,
+                                                return_qty: nextRet,
+                                                excess_qty: newExcess,
+                                              };
                                               return next;
                                             });
                                           }}
@@ -4007,16 +3947,38 @@ export default function ChallanPageView() {
                                             backgroundColor: scrapQtyNum > 0 ? '#fef2f2' : '#ffffff',
                                             borderColor: isScrapOver ? '#ef4444' : undefined,
                                           }}
-                                          placeholder="0"
-                                          value={it.scrap_qty ?? '0'}
+                                          placeholder=""
+                                          value={it.scrap_qty ?? ''}
                                           onChange={(e) => {
-                                            const val = e.target.value;
+                                            const rawVal = e.target.value;
+                                            const nextScrap = rawVal === '' ? null : rawVal;
                                             setItems((prev) => {
                                               const next = [...prev];
-                                              next[idx] = { ...next[idx], scrap_qty: val };
+                                              next[idx] = { ...next[idx], scrap_qty: nextScrap };
                                               return next;
                                             });
                                           }}
+                                        />
+                                      </td>
+
+                                      {/* Excess Qty (Auto-calculated: Return Qty - Taken Qty when Return Qty > Taken Qty, else 0) */}
+                                      <td>
+                                        <input
+                                          type="number"
+                                          readOnly
+                                          disabled
+                                          tabIndex={-1}
+                                          className="quotation-table-input"
+                                          style={{
+                                            textAlign: 'center',
+                                            fontWeight: 700,
+                                            backgroundColor: excessQtyNum > 0 ? '#fffbeb' : '#f1f5f9',
+                                            color: excessQtyNum > 0 ? '#d97706' : '#64748b',
+                                            cursor: 'not-allowed',
+                                            border: '1px solid #cbd5e1',
+                                          }}
+                                          value={hasExcessQty ? excessQtyNum : ''}
+                                          title="Auto-calculated: Return Qty - Taken Qty (when Return Qty exceeds Taken Qty)"
                                         />
                                       </td>
 
@@ -4055,6 +4017,9 @@ export default function ChallanPageView() {
                                     </td>
                                     <td style={{ textAlign: 'center', padding: '10px 8px', color: '#dc2626', fontFamily: 'monospace', fontSize: '0.95rem' }}>
                                       {items.reduce((sum, it) => sum + (parseInt(it.scrap_qty, 10) || 0), 0)}
+                                    </td>
+                                    <td style={{ textAlign: 'center', padding: '10px 8px', color: '#d97706', fontFamily: 'monospace', fontSize: '0.95rem' }}>
+                                      {items.reduce((sum, it) => sum + getItemExcessQty(it), 0)}
                                     </td>
                                     <td></td>
                                   </tr>
@@ -4136,7 +4101,7 @@ export default function ChallanPageView() {
                                     className="quotation-table-input"
                                     style={{ textAlign: 'center', fontWeight: 600 }}
                                     placeholder="Qty"
-                                    value={it.qty ?? '1'}
+                                    value={it.qty ?? ''}
                                     onChange={(e) => handleItemChange(idx, 'qty', e.target.value)}
                                     required
                                   />
@@ -4323,7 +4288,7 @@ export default function ChallanPageView() {
                 </div>
                 <div>
                   <h3 id="view-challan-modal-title" className="um-modal-title">
-                    Challan {activeChallan.challan_no}
+                    Challan {activeChallan.id}
                   </h3>
                   <p className="um-modal-subtitle">
                     Complete delivery challan, material breakdown, and payment details
@@ -4357,7 +4322,7 @@ export default function ChallanPageView() {
                     <div className="challan-view-item">
                       <span className="challan-view-label">Challan No</span>
                       <span className="challan-view-val" style={{ color: '#0369a1' }}>
-                        {activeChallan.challan_no}
+                        {activeChallan.id}
                       </span>
                     </div>
 
@@ -4412,9 +4377,18 @@ export default function ChallanPageView() {
                     </div>
 
                     <div className="challan-view-item">
+                      <span className="challan-view-label">Challan Number</span>
+                      <span className="challan-view-val">
+                        {activeChallan.challan_number !== null && activeChallan.challan_number !== undefined
+                          ? activeChallan.challan_number
+                          : '—'}
+                      </span>
+                    </div>
+
+                    <div className="challan-view-item">
                       <span className="challan-view-label">Quotation Ref</span>
                       <span className="challan-view-val">
-                        {activeChallan.quotation_number ? activeChallan.quotation_number : 'None'}
+                        {activeChallan.quotation_id ? activeChallan.quotation_id : 'None'}
                       </span>
                     </div>
 
@@ -4464,6 +4438,7 @@ export default function ChallanPageView() {
                                 <th>Material Name</th>
                                 <th style={{ width: 110, textAlign: 'center' }}>Return Qty</th>
                                 <th style={{ width: 110, textAlign: 'center' }}>Scrap Qty</th>
+                                <th style={{ width: 110, textAlign: 'center' }}>Excess Qty</th>
                                 <th>Remarks</th>
                               </tr>
                             </thead>
@@ -4477,6 +4452,9 @@ export default function ChallanPageView() {
                                   </td>
                                   <td style={{ textAlign: 'center', fontWeight: 700, color: (Number(it.scrap_qty) || 0) > 0 ? '#dc2626' : '#64748b' }}>
                                     {it.scrap_qty || 0}
+                                  </td>
+                                  <td style={{ textAlign: 'center', fontWeight: 700, color: (Number(it.excess_qty) || 0) > 0 ? '#d97706' : '#64748b' }}>
+                                    {it.excess_qty || 0}
                                   </td>
                                   <td style={{ color: '#64748b', fontSize: '0.85rem' }}>{it.remarks || '—'}</td>
                                 </tr>
@@ -4535,6 +4513,13 @@ export default function ChallanPageView() {
                           <div style={{ fontSize: '0.78rem', color: '#dc2626', fontWeight: 600 }}>Total Scrap Qty</div>
                           <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#dc2626', fontFamily: 'monospace' }}>
                             {(activeChallan.items || []).reduce((acc, it) => acc + (Number(it.scrap_qty) || 0), 0)}
+                          </div>
+                        </div>
+
+                        <div>
+                          <div style={{ fontSize: '0.78rem', color: '#d97706', fontWeight: 600 }}>Total Excess Qty</div>
+                          <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#d97706', fontFamily: 'monospace' }}>
+                            {(activeChallan.items || []).reduce((acc, it) => acc + (Number(it.excess_qty) || 0), 0)}
                           </div>
                         </div>
 
@@ -4598,20 +4583,22 @@ export default function ChallanPageView() {
             </div>
 
             <div className="um-modal-footer">
-              <button
-                type="button"
-                className="btn-secondary"
-                onClick={() => {
-                  setIsViewOpen(false);
-                  handleOpenEdit(activeChallan);
-                }}
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: 6 }}>
-                  <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                  <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                </svg>
-                <span>Edit Challan</span>
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="btn-secondary"
+                  onClick={() => {
+                    setIsViewOpen(false);
+                    handleOpenEdit(activeChallan);
+                  }}
+                >
+                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ marginRight: 6 }}>
+                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                  </svg>
+                  <span>Edit Challan</span>
+                </button>
+              )}
 
               <button
                 type="button"
@@ -4672,7 +4659,7 @@ export default function ChallanPageView() {
 
             <div className="um-modal-body">
               <p style={{ fontSize: '0.92rem', color: 'var(--slate-700)', lineHeight: 1.5, marginBottom: 12 }}>
-                Are you sure you want to delete <strong>Challan {activeChallan.challan_no}</strong> for customer <strong>&quot;{activeChallan.customer_name}&quot;</strong>?
+                Are you sure you want to delete <strong>Challan {activeChallan.id}</strong> for customer <strong>&quot;{activeChallan.customer_name}&quot;</strong>?
               </p>
               <p style={{ fontSize: '0.84rem', color: 'var(--rose-600)', background: 'var(--rose-50)', padding: '10px 14px', borderRadius: 8, border: '1px solid var(--rose-200)' }}>
                 <strong>Warning:</strong> All associated material items and the linked advance payment record

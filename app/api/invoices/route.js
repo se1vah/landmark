@@ -3,6 +3,8 @@ import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
 import { formatInvoiceNo } from '@/lib/invoices';
 import { validateInvoicePayload } from '@/lib/invoiceValidation';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/invoices
@@ -37,8 +39,6 @@ export async function GET(request) {
         i.gst_value,
         i.total_gst_value,
         i.invoice_total,
-        i.created_at,
-        i.updated_at,
         p.party_name,
         p.mobile AS party_mobile,
         p.gst_number AS party_gst,
@@ -133,6 +133,9 @@ export async function POST(request) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
 
     let body;
@@ -196,6 +199,14 @@ export async function POST(request) {
         );
       }
 
+      await logAuditTrail({
+        tableName: 'invoices',
+        rowId: invoiceId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
+
       return invoiceId;
     });
 
@@ -207,7 +218,6 @@ export async function POST(request) {
         DATE_FORMAT(i.to_date, '%Y-%m-%d') AS to_date,
         i.party_id, i.site_id, i.company_id,
         i.taxable_amount, i.gst_value, i.total_gst_value, i.invoice_total,
-        i.created_at, i.updated_at,
         p.party_name, s.site_address1, s.place AS site_place
        FROM \`invoices\` i
        INNER JOIN \`parties\` p ON i.party_id = p.id AND p.company_id = i.company_id

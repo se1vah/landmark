@@ -11,14 +11,20 @@ import {
   getGstinCodeByState,
   validateGstinStateCode,
 } from '@/lib/gstinStateCodes';
+import { formatFullAddress } from '@/lib/address';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function VendorsPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: VENDORS
   // ==========================================
   const [vendors, setVendors] = useState([]);
   const [vendorsLoading, setVendorsLoading] = useState(true);
   const [vendorsSearch, setVendorsSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
   const [selectedVendor, setSelectedVendor] = useState(null);
 
   // ==========================================
@@ -203,6 +209,8 @@ export default function VendorsPageView() {
     return vendors.filter((v) => {
       const name = (v.party_name || '').toLowerCase();
       const mobile = (v.mobile || '').toLowerCase();
+      const addr1 = (v.address_line1 || '').toLowerCase();
+      const addr2 = (v.address_line2 || '').toLowerCase();
       const place = (v.place || '').toLowerCase();
       const state = (v.state || '').toLowerCase();
       const gst = (v.gst_number || '').toLowerCase();
@@ -211,6 +219,8 @@ export default function VendorsPageView() {
       return (
         name.includes(q) ||
         mobile.includes(q) ||
+        addr1.includes(q) ||
+        addr2.includes(q) ||
         place.includes(q) ||
         state.includes(q) ||
         gst.includes(q) ||
@@ -219,6 +229,17 @@ export default function VendorsPageView() {
       );
     });
   }, [vendors, vendorsSearch]);
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [vendorsSearch, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredVendors.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedVendors = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredVendors.slice(start, start + pageSize);
+  }, [filteredVendors, safeCurrentPage, pageSize]);
 
   // ==========================================
   // VENDOR VALIDATION
@@ -270,6 +291,7 @@ export default function VendorsPageView() {
   // VENDOR ACTIONS: CREATE
   // ==========================================
   const handleOpenCreateVendor = () => {
+    if (!canCreate) return;
     const defaultState = resolveIndianState(companyState);
     setVendorForm({
       ...initialVendorForm,
@@ -330,6 +352,7 @@ export default function VendorsPageView() {
   // VENDOR ACTIONS: EDIT
   // ==========================================
   const handleOpenEditVendor = (vendor) => {
+    if (!canEdit) return;
     setActiveVendor(vendor);
     setVendorForm({
       party_name: vendor.party_name || '',
@@ -396,6 +419,7 @@ export default function VendorsPageView() {
   // VENDOR ACTIONS: DELETE
   // ==========================================
   const handleOpenDeleteVendor = (vendor) => {
+    if (!canDelete) return;
     setActiveVendor(vendor);
     setIsDeleteVendorOpen(true);
   };
@@ -464,26 +488,46 @@ export default function VendorsPageView() {
 
       {/* VENDORS SECTION */}
       <section className="ps-table-section ps-single-table-section" aria-labelledby="vendors-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge badge-vendors">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 9l1-5h16l1 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" />
-                <line x1="3" y1="9" x2="21" y2="9" />
-                <path d="M9 22V12h6v10" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge badge-vendors">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 9l1-5h16l1 5v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V9z" />
+                    <line x1="3" y1="9" x2="21" y2="9" />
+                    <path d="M9 22V12h6v10" />
+                  </svg>
+                </div>
+                <h2 id="vendors-heading" className="ps-section-title">
+                  <span>Vendors</span>
+                  <span className="saas-count-pill">{vendors.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Manage your suppliers and vendor records for centering materials and equipment.
+              </p>
             </div>
-            <h2 id="vendors-heading" className="ps-section-title">
-              Vendors ({vendors.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreateVendor}
+                id="create-vendor-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Vendor</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Manage your suppliers and vendor records for centering materials and equipment.
-          </p>
-
-          {/* Search + Create Vendor Button in the same horizontal row */}
-          <div className="ps-toolbar-row">
+          {/* Search + Reset Button */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -518,20 +562,21 @@ export default function VendorsPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreateVendor}
-              id="create-vendor-btn"
+              className="saas-reset-btn"
+              onClick={() => setVendorsSearch('')}
+              disabled={!vendorsSearch}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Vendor</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
-        {/* Vendors Table Card with internal scroll */}
+        {/* Vendors Table Card */}
         <div className="ps-fixed-table-card">
           {vendorsLoading ? (
             <div className="um-loading-state">
@@ -555,7 +600,7 @@ export default function VendorsPageView() {
                   ? `No vendor records matching "${vendorsSearch}". Try a different keyword.`
                   : 'Start by creating your first vendor using the "Create Vendor" button above.'}
               </p>
-              {!vendorsSearch && (
+              {!vendorsSearch && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreateVendor}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -566,152 +611,247 @@ export default function VendorsPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="vendors-data-table">
-                <thead>
-                  <tr>
-                    <th>Vendor Name</th>
-                    <th>Mobile</th>
-                    <th>Place &amp; State</th>
-                    <th>GST / PAN</th>
-                    <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredVendors.map((vendor) => {
-                    const isSelected = selectedVendor?.id === vendor.id;
-                    return (
-                      <tr
-                        key={vendor.id}
-                        className={`ps-table-row ${isSelected ? 'ps-row-selected' : ''}`}
-                        onClick={() => setSelectedVendor(vendor)}
-                        id={`vendor-row-${vendor.id}`}
-                      >
-                        {/* Vendor Name & Registration Status */}
-                        <td>
-                          <div className="ps-name-cell">
-                            <span className="ps-party-name">{vendor.party_name}</span>
-                            <div className="ps-badge-group">
-                              <span
-                                className={`ps-tag ${
-                                  vendor.gst_registration_type === 'Register'
-                                    ? 'tag-registered'
-                                    : 'tag-unregistered'
-                                }`}
-                              >
-                                {vendor.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
-                              </span>
-                            </div>
-                          </div>
-                        </td>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="vendors-data-table">
+                    <thead>
+                      <tr>
+                        <th>Vendor Name</th>
+                        <th>Mobile</th>
+                        <th style={{ minWidth: 180 }}>Address</th>
+                        <th>GST / PAN</th>
+                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedVendors.map((vendor) => {
+                        const isSelected = selectedVendor?.id === vendor.id;
+                        return (
+                          <tr
+                            key={vendor.id}
+                            className={`ps-table-row ${isSelected ? 'ps-row-selected' : ''}`}
+                            onClick={() => setSelectedVendor(vendor)}
+                            id={`vendor-row-${vendor.id}`}
+                          >
+                            <td>
+                              <div className="ps-name-cell">
+                                <span className="ps-party-name">{vendor.party_name}</span>
+                                <div className="ps-badge-group">
+                                  <span
+                                    className={`ps-tag ${
+                                      vendor.gst_registration_type === 'Register'
+                                        ? 'tag-registered'
+                                        : 'tag-unregistered'
+                                    }`}
+                                  >
+                                    {vendor.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
+                                  </span>
+                                </div>
+                              </div>
+                            </td>
 
-                        {/* Mobile */}
-                        <td>
-                          <span className="ps-info-text">
-                            {vendor.mobile ? (
-                              <span className="um-contact-cell">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="um-cell-icon">
-                                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                                </svg>
-                                {vendor.mobile}
+                            <td>
+                              <span className="ps-info-text">
+                                {vendor.mobile ? (
+                                  <span className="um-contact-cell">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="um-cell-icon">
+                                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                                    </svg>
+                                    {vendor.mobile}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
                               </span>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
+                            </td>
+
+                            <td>
+                              {(() => {
+                                const formattedAddress = formatFullAddress(vendor);
+                                return formattedAddress ? (
+                                  <div className="ps-address-cell" title={formattedAddress}>
+                                    {formattedAddress}
+                                  </div>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                );
+                              })()}
+                            </td>
+
+                            <td>
+                              <div className="ps-tax-cell">
+                                {vendor.gst_number ? (
+                                  <span className="ps-gst-code" title="GST Number">
+                                    <strong>GST:</strong> {vendor.gst_number}
+                                  </span>
+                                ) : null}
+                                {vendor.pan_number ? (
+                                  <span className="ps-pan-code" title="PAN Number">
+                                    <strong>PAN:</strong> {vendor.pan_number}
+                                  </span>
+                                ) : null}
+                                {!vendor.gst_number && !vendor.pan_number && (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                              <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                                <button
+                                  type="button"
+                                  className="um-action-btn view-btn"
+                                  title={`View ${vendor.party_name}`}
+                                  onClick={() => handleOpenViewVendor(vendor)}
+                                  id={`view-vendor-${vendor.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                    <circle cx="12" cy="12" r="3" />
+                                  </svg>
+                                </button>
+
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    className="um-action-btn edit-btn"
+                                    title={`Edit ${vendor.party_name}`}
+                                    onClick={() => handleOpenEditVendor(vendor)}
+                                    id={`edit-vendor-${vendor.id}`}
+                                  >
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                    </svg>
+                                  </button>
+                                )}
+
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    className="um-action-btn delete-btn"
+                                    title={`Delete ${vendor.party_name}`}
+                                    onClick={() => handleOpenDeleteVendor(vendor)}
+                                    id={`delete-vendor-${vendor.id}`}
+                                  >
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M3 6h18" />
+                                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    </svg>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedVendors.map((vendor) => {
+                  const formattedAddress = formatFullAddress(vendor);
+                  return (
+                    <div key={`mobile-vendor-${vendor.id}`} className="saas-mobile-card">
+                      <div className="saas-mobile-card-top">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className="saas-mobile-id-badge">{vendor.party_name}</span>
+                          <span
+                            className={`ps-tag ${
+                              vendor.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'
+                            }`}
+                          >
+                            {vendor.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
                           </span>
-                        </td>
+                        </div>
 
-                        {/* Place & State */}
-                        <td>
-                          <div className="ps-location-cell">
-                            <span className="ps-place-text">
-                              {vendor.place || '—'}
-                              {vendor.pincode ? ` - ${vendor.pincode}` : ''}
-                            </span>
-                            <span className="ps-state-text">{vendor.state || ''}</span>
-                          </div>
-                        </td>
-
-                        {/* GST / PAN */}
-                        <td>
-                          <div className="ps-tax-cell">
-                            {vendor.gst_number ? (
-                              <span className="ps-gst-code" title="GST Number">
-                                <strong>GST:</strong> {vendor.gst_number}
-                              </span>
-                            ) : null}
-                            {vendor.pan_number ? (
-                              <span className="ps-pan-code" title="PAN Number">
-                                <strong>PAN:</strong> {vendor.pan_number}
-                              </span>
-                            ) : null}
-                            {!vendor.gst_number && !vendor.pan_number && (
-                              <span className="text-muted">—</span>
-                            )}
-                          </div>
-                        </td>
-
-                        {/* Actions */}
-                        <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
-                          <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                            {/* View Icon */}
-                            <button
-                              type="button"
-                              className="um-action-btn view-btn"
-                              title={`View ${vendor.party_name}`}
-                              onClick={() => handleOpenViewVendor(vendor)}
-                              id={`view-vendor-${vendor.id}`}
-                            >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                                <circle cx="12" cy="12" r="3" />
-                              </svg>
-                            </button>
-
-                            {/* Edit Icon */}
+                        <div className="saas-mobile-card-actions">
+                          <button
+                            type="button"
+                            className="um-action-btn view-btn"
+                            title={`View ${vendor.party_name}`}
+                            onClick={() => handleOpenViewVendor(vendor)}
+                          >
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                              <circle cx="12" cy="12" r="3" />
+                            </svg>
+                          </button>
+                          {canEdit && (
                             <button
                               type="button"
                               className="um-action-btn edit-btn"
                               title={`Edit ${vendor.party_name}`}
                               onClick={() => handleOpenEditVendor(vendor)}
-                              id={`edit-vendor-${vendor.id}`}
                             >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                               </svg>
                             </button>
-
-                            {/* Delete Icon */}
+                          )}
+                          {canDelete && (
                             <button
                               type="button"
                               className="um-action-btn delete-btn"
                               title={`Delete ${vendor.party_name}`}
                               onClick={() => handleOpenDeleteVendor(vendor)}
-                              id={`delete-vendor-${vendor.id}`}
                             >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M3 6h18" />
                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                               </svg>
                             </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                          )}
+                        </div>
+                      </div>
 
-          {/* Table Footer */}
-          {!vendorsLoading && filteredVendors.length > 0 && (
-            <div className="um-table-footer">
-              <div>
-                Showing <strong>{filteredVendors.length}</strong> of <strong>{vendors.length}</strong> vendors
+                      <div className="saas-mobile-card-lines">
+                        {vendor.mobile && (
+                          <div className="saas-mobile-card-line">
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                            </svg>
+                            <span>{vendor.mobile}</span>
+                          </div>
+                        )}
+                        {formattedAddress && (
+                          <div className="saas-mobile-card-line">
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                              <circle cx="12" cy="10" r="3" />
+                            </svg>
+                            <span>{formattedAddress}</span>
+                          </div>
+                        )}
+                        {(vendor.gst_number || vendor.pan_number) && (
+                          <div className="saas-mobile-card-footer">
+                            <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                              {vendor.gst_number ? `GST: ${vendor.gst_number}` : ''}
+                              {vendor.gst_number && vendor.pan_number ? ' · ' : ''}
+                              {vendor.pan_number ? `PAN: ${vendor.pan_number}` : ''}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+
+              <TablePaginationBar
+                totalItems={filteredVendors.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="vendors"
+              />
+            </>
           )}
         </div>
       </section>
@@ -1408,11 +1548,6 @@ export default function VendorsPageView() {
                       .join(', ') || 'No address provided'}
                   </span>
                 </div>
-
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Created At</span>
-                  <span className="ps-view-val">{formatDate(activeVendor.created_at)}</span>
-                </div>
               </div>
             </div>
 
@@ -1424,16 +1559,18 @@ export default function VendorsPageView() {
               >
                 Close
               </button>
-              <button
-                type="button"
-                className="btn-modal-submit"
-                onClick={() => {
-                  setIsViewVendorOpen(false);
-                  handleOpenEditVendor(activeVendor);
-                }}
-              >
-                Edit Vendor
-              </button>
+              {canEdit && (
+                <button
+                  type="button"
+                  className="btn-modal-submit"
+                  onClick={() => {
+                    setIsViewVendorOpen(false);
+                    handleOpenEditVendor(activeVendor);
+                  }}
+                >
+                  Edit Vendor
+                </button>
+              )}
             </div>
           </div>
         </div>

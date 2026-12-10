@@ -1,7 +1,9 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { query } from '@/lib/db';
+import { query, withTransaction } from '@/lib/db';
 import { validateGstinStateCode } from '@/lib/gstinStateCodes';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/parties
@@ -145,10 +147,6 @@ export async function GET(request) {
              p.place,
              p.state,
              p.pincode,
-             p.created_by,
-             p.created_at,
-             p.modified_by,
-             p.modified_at,
              (SELECT COUNT(*) FROM \`site\` s WHERE s.party_id = p.id) AS sites_count
       FROM \`parties\` p
       WHERE p.company_id = ?
@@ -210,6 +208,9 @@ export async function POST(request) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'create');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const body = await request.json();
@@ -342,32 +343,39 @@ export async function POST(request) {
       }
     }
 
-    const creatorName = sessionUser.name || sessionUser.company_name || 'System';
+    const newPartyId = await withTransaction(async (conn) => {
+      const [insertResult] = await conn.execute(
+        `INSERT INTO \`parties\` 
+         (company_id, party_name, type, mobile, gst_registration_type, gst_number, pan_number,
+          address_line1, address_line2, place, state, pincode)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          companyId,
+          partyName,
+          recordType,
+          mobile,
+          gstRegType,
+          gstNumber,
+          panNumber,
+          addressLine1,
+          addressLine2,
+          place,
+          state,
+          pincode,
+        ]
+      );
 
-    const insertResult = await query(
-      `INSERT INTO \`parties\` 
-       (company_id, party_name, type, mobile, gst_registration_type, gst_number, pan_number,
-        address_line1, address_line2, place, state, pincode, created_by, modified_by)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        companyId,
-        partyName,
-        recordType,
-        mobile,
-        gstRegType,
-        gstNumber,
-        panNumber,
-        addressLine1,
-        addressLine2,
-        place,
-        state,
-        pincode,
-        creatorName,
-        creatorName,
-      ]
-    );
+      const insertedId = insertResult.insertId;
+      await logAuditTrail({
+        tableName: 'parties',
+        rowId: insertedId,
+        action: 'Create',
+        sessionUser,
+        connection: conn,
+      });
 
-    const newPartyId = insertResult.insertId;
+      return insertedId;
+    });
 
     const [newParty] = await query(
       `SELECT p.*, 0 AS sites_count FROM \`parties\` p WHERE p.id = ? LIMIT 1`,

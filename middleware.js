@@ -37,6 +37,7 @@ export async function middleware(request) {
     pathname.startsWith('/stock-information') ||
     pathname.startsWith('/inventory') ||
     pathname.startsWith('/user-management') ||
+    pathname.startsWith('/activity-history') ||
     pathname.startsWith('/users-management') ||
     pathname.startsWith('/users') ||
     pathname.startsWith('/profile-settings') ||
@@ -57,6 +58,7 @@ export async function middleware(request) {
   // Restrict User Management routes to company accounts only (hide for staff and other types)
   if (
     pathname.startsWith('/user-management') ||
+    pathname.startsWith('/activity-history') ||
     pathname.startsWith('/users-management') ||
     pathname.startsWith('/users')
   ) {
@@ -111,6 +113,7 @@ export const config = {
     '/stock-information/:path*',
     '/inventory/:path*',
     '/user-management/:path*',
+    '/activity-history/:path*',
     '/users-management/:path*',
     '/users/:path*',
     '/profile-settings/:path*',

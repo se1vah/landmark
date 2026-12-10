@@ -2,6 +2,8 @@
 
 import { useState, useEffect, useMemo } from 'react';
 import ToastNotification from '@/components/ToastNotification';
+import { toPermissionBool } from '@/lib/permissionUtils';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function UserManagementView() {
   // State: Data
@@ -9,6 +11,8 @@ export default function UserManagementView() {
   const [roles, setRoles] = useState([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // State: Notifications
   const [notification, setNotification] = useState(null); // { type: 'success' | 'error', message: string }
@@ -31,6 +35,9 @@ export default function UserManagementView() {
     password: '',
     user_role_type_id: '',
     status: 'Active',
+    create_access: false,
+    edit_access: false,
+    delete_access: false,
   });
   const [createErrors, setCreateErrors] = useState({});
   const [createSubmitting, setCreateSubmitting] = useState(false);
@@ -43,6 +50,9 @@ export default function UserManagementView() {
     password: '',
     user_role_type_id: '',
     status: 'Active',
+    create_access: false,
+    edit_access: false,
+    delete_access: false,
   });
   const [editErrors, setEditErrors] = useState({});
   const [editSubmitting, setEditSubmitting] = useState(false);
@@ -122,6 +132,17 @@ export default function UserManagementView() {
     });
   }, [users, searchQuery]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchQuery, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredUsers.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedUsers = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredUsers.slice(start, start + pageSize);
+  }, [filteredUsers, safeCurrentPage, pageSize]);
+
   // Statistics
   const stats = useMemo(() => {
     const total = users.length;
@@ -142,6 +163,9 @@ export default function UserManagementView() {
       password: '',
       user_role_type_id: '',
       status: 'Active',
+      create_access: false,
+      edit_access: false,
+      delete_access: false,
     });
     setCreateErrors({});
     setShowCreatePassword(false);
@@ -213,6 +237,9 @@ export default function UserManagementView() {
       password: '',
       user_role_type_id: String(user.user_role_type_id || ''),
       status: user.status || 'Active',
+      create_access: toPermissionBool(user.create_access),
+      edit_access: toPermissionBool(user.edit_access),
+      delete_access: toPermissionBool(user.delete_access),
     });
     setEditErrors({});
     setShowEditPassword(false);
@@ -367,15 +394,43 @@ export default function UserManagementView() {
       <ToastNotification notification={notification} onClose={() => setNotification(null)} />
 
       {/* Page Header */}
-      <div className="um-header">
+      <div className="um-header" style={{ alignItems: 'center' }}>
         <div className="um-header-title-group">
           <h1 className="um-page-title">
-            User Management
-            <span className="um-badge-count">{users.length} {users.length === 1 ? 'User' : 'Users'}</span>
+            <span>Staff Management</span>
+            <span className="saas-count-pill">{users.length}</span>
           </h1>
           <p className="um-page-subtitle">
             Create, view, manage, and configure team member accounts and access roles.
           </p>
+        </div>
+
+        <div className="um-actions-group">
+          <button
+            type="button"
+            className="btn-manage-roles"
+            onClick={() => setIsRolesModalOpen(true)}
+            title="Manage Roles and Permissions"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
+              <circle cx="12" cy="12" r="3" />
+            </svg>
+            <span>Manage Roles</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-create-user"
+            onClick={openCreateModal}
+            id="create-user-btn"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+              <line x1="12" y1="5" x2="12" y2="19" />
+              <line x1="5" y1="12" x2="19" y2="12" />
+            </svg>
+            <span>Create User</span>
+          </button>
         </div>
       </div>
 
@@ -436,70 +491,52 @@ export default function UserManagementView() {
         </div>
       </div>
 
-      {/* Toolbar: Search & Action Buttons */}
-      <div className="um-toolbar">
-        {/* Search Input */}
-        <div className="um-search-container">
-          <div className="um-search-wrapper">
-            <span className="um-search-icon" aria-hidden="true">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <circle cx="11" cy="11" r="8" />
-                <line x1="21" y1="21" x2="16.65" y2="16.65" />
-              </svg>
-            </span>
-            <input
-              type="text"
-              className="um-search-input"
-              placeholder="Search by name, contact, email, role, status..."
-              value={searchQuery}
-              onChange={(e) => setSearchQuery(e.target.value)}
-              aria-label="Search users"
-            />
-            {searchQuery && (
-              <button
-                type="button"
-                className="um-search-clear-btn"
-                onClick={() => setSearchQuery('')}
-                title="Clear search"
-                aria-label="Clear search"
-              >
-                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="18" y1="6" x2="6" y2="18" />
-                  <line x1="6" y1="6" x2="18" y2="18" />
-                </svg>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Buttons: Create User & Manage Roles */}
-        <div className="um-actions-group">
-          <button
-            type="button"
-            className="btn-manage-roles"
-            onClick={() => setIsRolesModalOpen(true)}
-            title="Manage Roles and Permissions"
-          >
+      {/* Toolbar: Search Input (flex: 1) + Reset Button */}
+      <div className="ps-toolbar-row saas-toolbar-card">
+        <div className="ps-search-box-expanded">
+          <span className="um-search-icon" aria-hidden="true">
             <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-              <circle cx="12" cy="12" r="3" />
+              <circle cx="11" cy="11" r="8" />
+              <line x1="21" y1="21" x2="16.65" y2="16.65" />
             </svg>
-            <span>Manage Roles</span>
-          </button>
-
-          <button
-            type="button"
-            className="btn-create-user"
-            onClick={openCreateModal}
-            id="create-user-btn"
-          >
-            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <line x1="12" y1="5" x2="12" y2="19" />
-              <line x1="5" y1="12" x2="19" y2="12" />
-            </svg>
-            <span>Create User</span>
-          </button>
+          </span>
+          <input
+            type="text"
+            className="um-search-input"
+            placeholder="Search by name, contact, email, role, status..."
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            aria-label="Search users"
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="um-search-clear-btn"
+              onClick={() => setSearchQuery('')}
+              title="Clear search"
+              aria-label="Clear search"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="18" y1="6" x2="6" y2="18" />
+                <line x1="6" y1="6" x2="18" y2="18" />
+              </svg>
+            </button>
+          )}
         </div>
+
+        <button
+          type="button"
+          className="saas-reset-btn"
+          onClick={() => setSearchQuery('')}
+          disabled={!searchQuery}
+          title="Reset search"
+        >
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+            <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+            <path d="M3 3v5h5" />
+          </svg>
+          <span>Reset</span>
+        </button>
       </div>
 
       {/* Users Table Card */}
@@ -555,147 +592,275 @@ export default function UserManagementView() {
           </div>
         ) : (
           <>
-            <div className="um-table-responsive">
-              <table className="um-table">
-                <thead>
-                  <tr>
-                    <th>Name</th>
-                    <th>Contact</th>
-                    <th>Email</th>
-                    <th>User Role Type</th>
-                    <th>Status</th>
-                    <th style={{ textAlign: 'right' }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredUsers.map((user) => {
-                    const roleClass =
-                      user.role_type_name?.toLowerCase().includes('admin')
-                        ? 'role-admin'
-                        : user.role_type_name?.toLowerCase().includes('manager')
-                        ? 'role-manager'
-                        : 'role-staff';
+            <div className="saas-desktop-table-wrap">
+              <div className="um-table-responsive">
+                <table className="um-table">
+                  <thead>
+                    <tr>
+                      <th>Name</th>
+                      <th>Contact</th>
+                      <th>Email</th>
+                      <th>User Role Type</th>
+                      <th>Access Permissions</th>
+                      <th>Status</th>
+                      <th style={{ textAlign: 'right' }}>Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedUsers.map((user) => {
+                      const roleClass =
+                        user.role_type_name?.toLowerCase().includes('admin')
+                          ? 'role-admin'
+                          : user.role_type_name?.toLowerCase().includes('manager')
+                            ? 'role-manager'
+                            : 'role-staff';
 
-                    return (
-                      <tr key={user.id}>
-                        {/* Name Column */}
-                        <td>
-                          <div className="um-user-cell">
-                            <div className="um-user-avatar">
-                              {getInitials(user.name)}
+                      return (
+                        <tr key={user.id}>
+                          <td>
+                            <div className="um-user-cell">
+                              <div className="um-user-avatar">
+                                {getInitials(user.name)}
+                              </div>
+                              <div className="um-user-name-box">
+                                <span className="um-user-name">{user.name}</span>
+                                <span className="um-user-meta">ID: {user.id}</span>
+                              </div>
                             </div>
-                            <div className="um-user-name-box">
-                              <span className="um-user-name">{user.name}</span>
-                              <span className="um-user-meta">ID: {user.id}</span>
+                          </td>
+
+                          <td>
+                            <div className="um-contact-cell">
+                              <span className="um-cell-icon" aria-hidden="true">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                                </svg>
+                              </span>
+                              <span>{user.contact}</span>
                             </div>
-                          </div>
-                        </td>
+                          </td>
 
-                        {/* Contact Column */}
-                        <td>
-                          <div className="um-contact-cell">
-                            <span className="um-cell-icon" aria-hidden="true">
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                          <td>
+                            <div className="um-email-cell">
+                              <span className="um-cell-icon" aria-hidden="true">
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <rect width="20" height="16" x="2" y="4" rx="2" />
+                                  <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
+                                </svg>
+                              </span>
+                              <span>{user.email}</span>
+                            </div>
+                          </td>
+
+                          <td>
+                            <span className={`um-role-badge ${roleClass}`}>
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
                               </svg>
+                              {user.role_type_name || 'Unassigned'}
                             </span>
-                            <span>{user.contact}</span>
-                          </div>
-                        </td>
+                          </td>
 
-                        {/* Email Column */}
-                        <td>
-                          <div className="um-email-cell">
-                            <span className="um-cell-icon" aria-hidden="true">
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <rect width="20" height="16" x="2" y="4" rx="2" />
-                                <path d="m22 7-8.97 5.7a1.94 1.94 0 0 1-2.06 0L2 7" />
-                              </svg>
+                          <td>
+                            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                              {toPermissionBool(user.create_access) && (
+                                <span
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600,
+                                    padding: '2px 8px',
+                                    borderRadius: 999,
+                                    background: 'rgba(16, 185, 129, 0.12)',
+                                    color: '#047857',
+                                  }}
+                                >
+                                  Create
+                                </span>
+                              )}
+                              {toPermissionBool(user.edit_access) && (
+                                <span
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600,
+                                    padding: '2px 8px',
+                                    borderRadius: 999,
+                                    background: 'rgba(37, 99, 235, 0.12)',
+                                    color: '#1d4ed8',
+                                  }}
+                                >
+                                  Edit
+                                </span>
+                              )}
+                              {toPermissionBool(user.delete_access) && (
+                                <span
+                                  style={{
+                                    fontSize: '0.72rem',
+                                    fontWeight: 600,
+                                    padding: '2px 8px',
+                                    borderRadius: 999,
+                                    background: 'rgba(239, 68, 68, 0.12)',
+                                    color: '#b91c1c',
+                                  }}
+                                >
+                                  Delete
+                                </span>
+                              )}
+                              {!toPermissionBool(user.create_access) &&
+                                !toPermissionBool(user.edit_access) &&
+                                !toPermissionBool(user.delete_access) && (
+                                  <span
+                                    style={{
+                                      fontSize: '0.72rem',
+                                      fontWeight: 600,
+                                      padding: '2px 8px',
+                                      borderRadius: 999,
+                                      background: 'var(--slate-100)',
+                                      color: 'var(--slate-500)',
+                                    }}
+                                  >
+                                    View Only
+                                  </span>
+                                )}
+                            </div>
+                          </td>
+
+                          <td>
+                            <span className={`um-status-pill ${user.status === 'Active' ? 'status-active' : 'status-inactive'}`}>
+                              <span className="um-status-dot" aria-hidden="true" />
+                              {user.status}
                             </span>
-                            <span>{user.email}</span>
-                          </div>
-                        </td>
+                          </td>
 
-                        {/* User Role Type Column */}
-                        <td>
-                          <span className={`um-role-badge ${roleClass}`}>
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" />
-                            </svg>
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn edit-btn"
+                                title={`Edit ${user.name}`}
+                                aria-label={`Edit ${user.name}`}
+                                onClick={() => openEditModal(user)}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                                  <path d="m15 5 4 4" />
+                                </svg>
+                              </button>
+
+                              <button
+                                type="button"
+                                className="um-action-btn delete-btn"
+                                title={`Delete ${user.name}`}
+                                aria-label={`Delete ${user.name}`}
+                                onClick={() => openDeleteModal(user)}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M3 6h18" />
+                                  <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                                  <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
+                                  <line x1="10" y1="11" x2="10" y2="17" />
+                                  <line x1="14" y1="11" x2="14" y2="17" />
+                                </svg>
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            {/* Mobile Card List */}
+            <div className="saas-mobile-cards-list" style={{ padding: 12 }}>
+              {paginatedUsers.map((user) => {
+                const roleClass =
+                  user.role_type_name?.toLowerCase().includes('admin')
+                    ? 'role-admin'
+                    : user.role_type_name?.toLowerCase().includes('manager')
+                      ? 'role-manager'
+                      : 'role-staff';
+                return (
+                  <div key={`mobile-user-${user.id}`} className="saas-mobile-card">
+                    <div className="saas-mobile-card-top">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                        <div className="um-user-avatar" style={{ width: 32, height: 32, fontSize: '0.8rem' }}>
+                          {getInitials(user.name)}
+                        </div>
+                        <div>
+                          <div style={{ fontWeight: 700, color: '#0f172a', fontSize: '0.9rem' }}>{user.name}</div>
+                          <span className={`um-role-badge ${roleClass}`} style={{ padding: '2px 8px', fontSize: '0.72rem' }}>
                             {user.role_type_name || 'Unassigned'}
                           </span>
-                        </td>
+                        </div>
+                      </div>
 
-                        {/* Status Column */}
-                        <td>
-                          <span className={`um-status-pill ${user.status === 'Active' ? 'status-active' : 'status-inactive'}`}>
-                            <span className="um-status-dot" aria-hidden="true" />
-                            {user.status}
-                          </span>
-                        </td>
+                      <div className="saas-mobile-card-actions">
+                        <button
+                          type="button"
+                          className="um-action-btn edit-btn"
+                          title={`Edit ${user.name}`}
+                          onClick={() => openEditModal(user)}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="um-action-btn delete-btn"
+                          title={`Delete ${user.name}`}
+                          onClick={() => openDeleteModal(user)}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M3 6h18" />
+                            <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
 
-                        {/* Actions Column */}
-                        <td style={{ textAlign: 'right' }}>
-                          <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                            <button
-                              type="button"
-                              className="um-action-btn edit-btn"
-                              title={`Edit ${user.name}`}
-                              aria-label={`Edit ${user.name}`}
-                              onClick={() => openEditModal(user)}
-                            >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M17 3a2.85 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5Z" />
-                                <path d="m15 5 4 4" />
-                              </svg>
-                            </button>
-
-                            <button
-                              type="button"
-                              className="um-action-btn delete-btn"
-                              title={`Delete ${user.name}`}
-                              aria-label={`Delete ${user.name}`}
-                              onClick={() => openDeleteModal(user)}
-                            >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M3 6h18" />
-                                <path d="M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6" />
-                                <path d="M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2" />
-                                <line x1="10" y1="11" x2="10" y2="17" />
-                                <line x1="14" y1="11" x2="14" y2="17" />
-                              </svg>
-                            </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+                    <div className="saas-mobile-card-lines">
+                      <div className="saas-mobile-card-line">
+                        <span>{user.contact} · {user.email}</span>
+                      </div>
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 5 }}>
+                        {toPermissionBool(user.create_access) && (
+                          <span className="saas-inline-pill" style={{ background: 'rgba(16, 185, 129, 0.12)', color: '#047857' }}>Create</span>
+                        )}
+                        {toPermissionBool(user.edit_access) && (
+                          <span className="saas-inline-pill" style={{ background: 'rgba(37, 99, 235, 0.12)', color: '#1d4ed8' }}>Edit</span>
+                        )}
+                        {toPermissionBool(user.delete_access) && (
+                          <span className="saas-inline-pill" style={{ background: 'rgba(239, 68, 68, 0.12)', color: '#b91c1c' }}>Delete</span>
+                        )}
+                        {!toPermissionBool(user.create_access) &&
+                          !toPermissionBool(user.edit_access) &&
+                          !toPermissionBool(user.delete_access) && (
+                            <span className="saas-inline-pill">View Only</span>
+                          )}
+                      </div>
+                      <div className="saas-mobile-card-footer">
+                        <span style={{ fontSize: '0.75rem', color: '#64748b' }}>ID: {user.id}</span>
+                        <span className={`um-status-pill ${user.status === 'Active' ? 'status-active' : 'status-inactive'}`}>
+                          <span className="um-status-dot" aria-hidden="true" />
+                          {user.status}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
 
-            {/* Table Footer */}
-            <div className="um-table-footer">
-              <span>
-                Showing <strong>{filteredUsers.length}</strong> of <strong>{users.length}</strong> records
-              </span>
-              {searchQuery && (
-                <button
-                  type="button"
-                  onClick={() => setSearchQuery('')}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: 'var(--primary-600)',
-                    cursor: 'pointer',
-                    fontWeight: 600,
-                    fontSize: '0.82rem',
-                  }}
-                >
-                  Reset Filter
-                </button>
-              )}
-            </div>
+            <TablePaginationBar
+              totalItems={filteredUsers.length}
+              currentPage={safeCurrentPage}
+              pageSize={pageSize}
+              onPageChange={setCurrentPage}
+              onPageSizeChange={setPageSize}
+              itemLabel="entries"
+            />
           </>
         )}
       </div>
@@ -912,6 +1077,49 @@ export default function UserManagementView() {
                         <option value="Inactive">Inactive</option>
                       </select>
                     </div>
+                  </div>
+                </div>
+
+                {/* Access Permissions */}
+                <div className="um-form-group" style={{ marginTop: 14 }}>
+                  <label className="um-form-label" style={{ marginBottom: 8 }}>
+                    Access Permissions
+                  </label>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                      gap: 10,
+                      padding: '12px 14px',
+                      borderRadius: 10,
+                      border: '1px solid var(--slate-200)',
+                      background: 'var(--slate-50)',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(createForm.create_access)}
+                        onChange={(e) => setCreateForm({ ...createForm, create_access: e.target.checked })}
+                      />
+                      <span>Create Access</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(createForm.edit_access)}
+                        onChange={(e) => setCreateForm({ ...createForm, edit_access: e.target.checked })}
+                      />
+                      <span>Edit Access</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(createForm.delete_access)}
+                        onChange={(e) => setCreateForm({ ...createForm, delete_access: e.target.checked })}
+                      />
+                      <span>Delete Access</span>
+                    </label>
                   </div>
                 </div>
               </div>
@@ -1159,6 +1367,49 @@ export default function UserManagementView() {
                         <option value="Inactive">Inactive</option>
                       </select>
                     </div>
+                  </div>
+                </div>
+
+                {/* Access Permissions */}
+                <div className="um-form-group" style={{ marginTop: 14 }}>
+                  <label className="um-form-label" style={{ marginBottom: 8 }}>
+                    Access Permissions
+                  </label>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fit, minmax(140px, 1fr))',
+                      gap: 10,
+                      padding: '12px 14px',
+                      borderRadius: 10,
+                      border: '1px solid var(--slate-200)',
+                      background: 'var(--slate-50)',
+                    }}
+                  >
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editForm.create_access)}
+                        onChange={(e) => setEditForm({ ...editForm, create_access: e.target.checked })}
+                      />
+                      <span>Create Access</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editForm.edit_access)}
+                        onChange={(e) => setEditForm({ ...editForm, edit_access: e.target.checked })}
+                      />
+                      <span>Edit Access</span>
+                    </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: 8, cursor: 'pointer', fontSize: '0.88rem', fontWeight: 500, color: 'var(--slate-700)' }}>
+                      <input
+                        type="checkbox"
+                        checked={Boolean(editForm.delete_access)}
+                        onChange={(e) => setEditForm({ ...editForm, delete_access: e.target.checked })}
+                      />
+                      <span>Delete Access</span>
+                    </label>
                   </div>
                 </div>
               </div>

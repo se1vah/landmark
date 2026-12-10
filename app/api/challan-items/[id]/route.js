@@ -1,6 +1,8 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { toMySqlDateTime } from '@/lib/dateTime';
+import { requireActionPermission } from '@/lib/permissions';
 
 /**
  * GET /api/challan-items/[id]
@@ -42,15 +44,13 @@ export async function GET(request, { params }) {
     }
 
     const it = rows[0];
-    const issueDate = it.issue_date
-      ? (it.issue_date instanceof Date ? it.issue_date.toISOString() : String(it.issue_date))
-      : null;
+    const issueDate = toMySqlDateTime(it.issue_date);
 
     return NextResponse.json({
       success: true,
       item: {
         id: it.id,
-        challan_no: it.challan_no,
+        challan_id: it.challan_id,
         company_id: it.company_id,
         material_id: it.material_id,
         material_name: it.material_name,
@@ -80,6 +80,9 @@ export async function PUT(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
@@ -143,12 +146,7 @@ export async function PUT(request, { params }) {
 
     let issueDate = currentItem.issue_date;
     if (body.issue_date !== undefined) {
-      if (body.issue_date) {
-        const parsed = new Date(body.issue_date);
-        issueDate = !isNaN(parsed.getTime()) ? parsed.toISOString().slice(0, 19).replace('T', ' ') : null;
-      } else {
-        issueDate = null;
-      }
+      issueDate = body.issue_date ? toMySqlDateTime(body.issue_date) : null;
     }
 
     await query(
@@ -171,15 +169,13 @@ export async function PUT(request, { params }) {
       message: 'Challan item updated successfully.',
       item: {
         id: updated.id,
-        challan_no: updated.challan_no,
+        challan_id: updated.challan_id,
         company_id: updated.company_id,
         material_id: updated.material_id,
         material_name: updated.material_name,
         qty: Number(updated.qty),
         remarks: updated.remarks || '',
-        issue_date: updated.issue_date
-          ? (updated.issue_date instanceof Date ? updated.issue_date.toISOString() : String(updated.issue_date))
-          : null,
+        issue_date: toMySqlDateTime(updated.issue_date),
       },
     });
   } catch (error) {
@@ -204,6 +200,9 @@ export async function DELETE(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const itemId = Number(resolvedParams.id);
@@ -216,7 +215,7 @@ export async function DELETE(request, { params }) {
     }
 
     const existingRows = await query(
-      `SELECT id, challan_no FROM \`challan_items\` WHERE id = ? AND company_id = ? LIMIT 1`,
+      `SELECT id, challan_id FROM \`challan_items\` WHERE id = ? AND company_id = ? LIMIT 1`,
       [itemId, companyId]
     );
 

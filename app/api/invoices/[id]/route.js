@@ -3,6 +3,8 @@ import { getCurrentCompany } from '@/lib/auth';
 import { query, withTransaction } from '@/lib/db';
 import { formatInvoiceNo } from '@/lib/invoices';
 import { validateInvoicePayload } from '@/lib/invoiceValidation';
+import { requireActionPermission } from '@/lib/permissions';
+import { logAuditTrail } from '@/lib/auditTrail';
 
 /**
  * GET /api/invoices/[id]
@@ -42,8 +44,6 @@ export async function GET(request, { params }) {
         i.gst_value,
         i.total_gst_value,
         i.invoice_total,
-        i.created_at,
-        i.updated_at,
         p.party_name,
         p.mobile AS party_mobile,
         p.gst_registration_type AS party_gst_type,
@@ -59,7 +59,6 @@ export async function GET(request, { params }) {
         s.place AS site_place,
         s.state AS site_state,
         s.pincode AS site_pincode,
-        s.bill_type,
         s.SGST_CGST,
         s.IGST,
         s.gst_rate AS site_gst_rate,
@@ -161,6 +160,9 @@ export async function PUT(request, { params }) {
       );
     }
 
+    const permissionError = await requireActionPermission(sessionUser, 'edit');
+    if (permissionError) return permissionError;
+
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
     const invoiceId = Number(resolvedParams.id);
@@ -214,8 +216,7 @@ export async function PUT(request, { params }) {
              taxable_amount = ?,
              gst_value = ?,
              total_gst_value = ?,
-             invoice_total = ?,
-             updated_at = NOW()
+             invoice_total = ?
          WHERE id = ? AND company_id = ?`,
         [
           payload.invoice_date,
@@ -255,6 +256,14 @@ export async function PUT(request, { params }) {
           ]
         );
       }
+
+      await logAuditTrail({
+        tableName: 'invoices',
+        rowId: invoiceId,
+        action: 'Update',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     return NextResponse.json({
@@ -284,6 +293,9 @@ export async function DELETE(request, { params }) {
         { status: 401 }
       );
     }
+
+    const permissionError = await requireActionPermission(sessionUser, 'delete');
+    if (permissionError) return permissionError;
 
     const companyId = sessionUser.company_id || sessionUser.companyId || sessionUser.id;
     const resolvedParams = await params;
@@ -316,6 +328,14 @@ export async function DELETE(request, { params }) {
         `DELETE FROM \`invoices\` WHERE id = ? AND company_id = ?`,
         [invoiceId, companyId]
       );
+
+      await logAuditTrail({
+        tableName: 'invoices',
+        rowId: invoiceId,
+        action: 'Delete',
+        sessionUser,
+        connection: conn,
+      });
     });
 
     return NextResponse.json({

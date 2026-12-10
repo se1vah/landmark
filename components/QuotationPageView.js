@@ -3,6 +3,16 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import TableMaterialCombobox from './TableMaterialCombobox';
 import ToastNotification from '@/components/ToastNotification';
+import {
+  formatDisplayDateTime,
+  getCurrentLocalDateTime,
+  toDateTimeLocalValue,
+  toMySqlDateTime,
+} from '@/lib/dateTime';
+import { calculateTaxableAmount } from '@/lib/quotations';
+import { formatFullAddress } from '@/lib/address';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 // Sanitizes input to allow valid decimal numbers (digits 0-9 and at most one decimal point, max 2 decimal places)
 const sanitizeDecimal = (val) => {
@@ -20,12 +30,15 @@ const sanitizeDecimal = (val) => {
 };
 
 export default function QuotationPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: QUOTATIONS LIST
   // ==========================================
   const [quotations, setQuotations] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // ==========================================
   // STATE: MATERIALS (FOR DROPDOWN)
@@ -37,11 +50,14 @@ export default function QuotationPageView() {
   // STATE: PARTIES (FOR CUSTOMER NAME COMBOBOX)
   // ==========================================
   const [partyNames, setPartyNames] = useState([]);
+  const [partyOptions, setPartyOptions] = useState([]);
   const [partiesMap, setPartiesMap] = useState({});
   const [partiesLoading, setPartiesLoading] = useState(false);
   const [comboboxOpen, setComboboxOpen] = useState(false);
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const comboboxRef = useRef(null);
+  const selectedPartyIdRef = useRef(null);
+  const customerNameValRef = useRef('');
 
   // ==========================================
   // STATE: SITES (FOR SITE ADDRESS COMBOBOX)
@@ -69,14 +85,16 @@ export default function QuotationPageView() {
   // ==========================================
   const [isCreateOpen, setIsCreateOpen] = useState(false);
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const [isViewOpen, setIsViewOpen] = useState(false);
   const [isDeleteOpen, setIsDeleteOpen] = useState(false);
   const [activeQuotation, setActiveQuotation] = useState(null);
+  const [viewLoading, setViewLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [downloadingId, setDownloadingId] = useState(null);
 
   // Form State
   const initialQuotationForm = {
-    quotation_number: '',
+    id: '',
     date: '',
     customer_name: '',
     party_id: null,
@@ -92,6 +110,7 @@ export default function QuotationPageView() {
 
   const createEmptyItem = () => ({
     id: Date.now() + Math.random(),
+    db_id: null,
     material_id: '',
     material_name: '',
     qty: '1',
@@ -124,36 +143,8 @@ export default function QuotationPageView() {
     }).format(num);
   };
 
-  // Format Date & Time for Table display
-  const formatDateTime = (isoString) => {
-    if (!isoString) return '—';
-    try {
-      const d = new Date(isoString);
-      if (isNaN(d.getTime())) return isoString;
-      return d.toLocaleDateString('en-IN', {
-        day: '2-digit',
-        month: 'short',
-        year: 'numeric',
-        hour: '2-digit',
-        minute: '2-digit',
-        hour12: true,
-      });
-    } catch {
-      return isoString;
-    }
-  };
-
-  // Get current local datetime formatted for <input type="datetime-local" />
-  const getCurrentLocalDateTime = () => {
-    const now = new Date();
-    const pad = (n) => String(n).padStart(2, '0');
-    const y = now.getFullYear();
-    const m = pad(now.getMonth() + 1);
-    const d = pad(now.getDate());
-    const h = pad(now.getHours());
-    const min = pad(now.getMinutes());
-    return `${y}-${m}-${d}T${h}:${min}`;
-  };
+  // Format Date & Time for Table display without timezone conversion
+  const formatDateTime = formatDisplayDateTime;
 
   // ==========================================
   // DATA FETCHING: QUOTATIONS
@@ -333,16 +324,16 @@ export default function QuotationPageView() {
       const res = await fetch('/api/parties');
       const data = await res.json();
       if (data.success && Array.isArray(data.parties)) {
-        const names = [];
+        const options = [];
         const map = {};
 
         data.parties.forEach((p) => {
           if (p && p.party_name && p.party_name.trim()) {
             const cleanName = p.party_name.trim();
-            names.push(cleanName);
-            map[cleanName.toLowerCase()] = {
+            const partyObj = {
               id: p.id,
               party_id: p.id,
+              party_name: cleanName,
               address_line1: p.address_line1 || '',
               address_line2: p.address_line2 || '',
               place: p.place || '',
@@ -350,13 +341,20 @@ export default function QuotationPageView() {
               pincode: p.pincode || '',
               mobile: p.mobile || '',
             };
+            options.push(partyObj);
+            map[String(p.id)] = partyObj;
+            if (!map[cleanName.toLowerCase()]) {
+              map[cleanName.toLowerCase()] = partyObj;
+            }
           }
         });
 
-        const uniqueSorted = Array.from(new Set(names)).sort((a, b) =>
-          a.localeCompare(b, undefined, { sensitivity: 'base' })
-        );
-        setPartyNames(uniqueSorted);
+        const sortedOptions = options.sort((a, b) => {
+          const cmp = a.party_name.localeCompare(b.party_name, undefined, { sensitivity: 'base' });
+          return cmp !== 0 ? cmp : (Number(a.id) || 0) - (Number(b.id) || 0);
+        });
+        setPartyOptions(sortedOptions);
+        setPartyNames(sortedOptions.map((p) => p.party_name));
         setPartiesMap(map);
       } else {
         console.error('Failed to load party names:', data.message);
@@ -391,21 +389,43 @@ export default function QuotationPageView() {
     };
   }, []);
 
-  // Filtered party names for combobox search
-  const filteredPartyNames = useMemo(() => {
+  // Filtered party options for combobox search (retains all entries including duplicate names)
+  const filteredPartyOptions = useMemo(() => {
     if (!form.customer_name?.trim()) {
-      return partyNames;
+      return partyOptions;
     }
     const q = form.customer_name.trim().toLowerCase();
-    return partyNames.filter((name) => name.toLowerCase().includes(q));
-  }, [partyNames, form.customer_name]);
+    return partyOptions.filter((p) => p.party_name.toLowerCase().includes(q));
+  }, [partyOptions, form.customer_name]);
+
+  const duplicatePartyNames = useMemo(() => {
+    const counts = new Map();
+    partyOptions.forEach((p) => {
+      const k = (p.party_name || '').trim().toLowerCase();
+      counts.set(k, (counts.get(k) || 0) + 1);
+    });
+    const dups = new Set();
+    counts.forEach((cnt, key) => {
+      if (cnt > 1) dups.add(key);
+    });
+    return dups;
+  }, [partyOptions]);
+
+  useEffect(() => {
+    selectedPartyIdRef.current = form.party_id || null;
+    customerNameValRef.current = form.customer_name || '';
+  }, [form.party_id, form.customer_name]);
 
   // Combobox: user selects a party from dropdown
   // Automatically fetches and populates customer details & fetches customer sites
-  const handleSelectParty = async (selectedPartyName) => {
-    let partyDetails = partiesMap[selectedPartyName.toLowerCase()];
+  const handleSelectParty = async (partyOrName) => {
+    const isObj = partyOrName && typeof partyOrName === 'object';
+    const selectedPartyName = isObj ? partyOrName.party_name : String(partyOrName || '');
+    let partyDetails = isObj
+      ? partyOrName
+      : partiesMap[selectedPartyName.toLowerCase()];
 
-    // If not found in map, fetch directly from Parties API
+    // Only fetch from API by name if no specific party object/id was supplied
     if (!partyDetails || !partyDetails.id) {
       try {
         const res = await fetch(`/api/parties?name=${encodeURIComponent(selectedPartyName)}`);
@@ -414,6 +434,7 @@ export default function QuotationPageView() {
           partyDetails = {
             id: data.party.id,
             party_id: data.party.id,
+            party_name: data.party.party_name || selectedPartyName,
             address_line1: data.party.address_line1 || '',
             address_line2: data.party.address_line2 || '',
             place: data.party.place || '',
@@ -424,6 +445,7 @@ export default function QuotationPageView() {
           setPartiesMap((prev) => ({
             ...prev,
             [selectedPartyName.toLowerCase()]: partyDetails,
+            [String(data.party.id)]: partyDetails,
           }));
         }
       } catch (err) {
@@ -433,6 +455,9 @@ export default function QuotationPageView() {
 
     const partyId = partyDetails?.id || partyDetails?.party_id || null;
     const autoAddress = formatCustomerAddress(partyDetails);
+
+    selectedPartyIdRef.current = partyId;
+    customerNameValRef.current = selectedPartyName;
 
     setForm((prev) => ({
       ...prev,
@@ -446,18 +471,19 @@ export default function QuotationPageView() {
     setFormErrors((prev) => ({ ...prev, customer_name: null }));
     setComboboxOpen(false);
     setHighlightedIndex(-1);
+    setSitesList([]);
 
     // Fetch site addresses using the newly selected party_id
     if (partyId) {
       fetchSitesForParty(partyId);
-    } else {
-      setSitesList([]);
     }
   };
 
   // Combobox: user types into input to filter
   const handleCustomerNameChange = (e) => {
     const value = e.target.value;
+    customerNameValRef.current = value;
+    selectedPartyIdRef.current = null;
     if (!value || !value.trim()) {
       setForm((prev) => ({
         ...prev,
@@ -469,7 +495,7 @@ export default function QuotationPageView() {
       }));
       setSitesList([]);
     } else {
-      setForm((prev) => ({ ...prev, customer_name: value }));
+      setForm((prev) => ({ ...prev, customer_name: value, party_id: null }));
     }
     setComboboxOpen(true);
     setHighlightedIndex(0);
@@ -482,8 +508,12 @@ export default function QuotationPageView() {
   const handleCustomerNameBlur = () => {
     setTimeout(() => {
       setComboboxOpen(false);
-      const val = form.customer_name?.trim() || '';
+      const val = (customerNameValRef.current || '').trim();
+      const currentPartyId = selectedPartyIdRef.current;
+
       if (!val) {
+        selectedPartyIdRef.current = null;
+        customerNameValRef.current = '';
         setForm((prev) => ({
           ...prev,
           customer_name: '',
@@ -496,13 +526,22 @@ export default function QuotationPageView() {
         return;
       }
 
-      const matched = partyNames.find(
-        (p) => p.toLowerCase() === val.toLowerCase()
-      );
+      const existingMatched = currentPartyId
+        ? partyOptions.find(
+          (p) => String(p.id) === String(currentPartyId) && p.party_name.toLowerCase() === val.toLowerCase()
+        )
+        : null;
+      const matched =
+        existingMatched ||
+        partyOptions.find((p) => p.party_name.toLowerCase() === val.toLowerCase());
 
       if (matched) {
-        handleSelectParty(matched);
+        if (!existingMatched) {
+          handleSelectParty(matched);
+        }
       } else {
+        selectedPartyIdRef.current = null;
+        customerNameValRef.current = '';
         // Disallow custom manual entries not present in API response
         setForm((prev) => ({
           ...prev,
@@ -536,17 +575,17 @@ export default function QuotationPageView() {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setHighlightedIndex((prev) =>
-        prev < filteredPartyNames.length - 1 ? prev + 1 : 0
+        prev < filteredPartyOptions.length - 1 ? prev + 1 : 0
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setHighlightedIndex((prev) =>
-        prev > 0 ? prev - 1 : filteredPartyNames.length - 1
+        prev > 0 ? prev - 1 : filteredPartyOptions.length - 1
       );
     } else if (e.key === 'Enter') {
-      if (comboboxOpen && highlightedIndex >= 0 && highlightedIndex < filteredPartyNames.length) {
+      if (comboboxOpen && highlightedIndex >= 0 && highlightedIndex < filteredPartyOptions.length) {
         e.preventDefault();
-        handleSelectParty(filteredPartyNames[highlightedIndex]);
+        handleSelectParty(filteredPartyOptions[highlightedIndex]);
       }
     } else if (e.key === 'Escape') {
       setComboboxOpen(false);
@@ -659,7 +698,7 @@ export default function QuotationPageView() {
     if (!search.trim()) return quotations;
     const q = search.toLowerCase().trim();
     return quotations.filter((item) => {
-      const qNum = String(item.quotation_number || '').toLowerCase();
+      const qNum = String(item.id || '').toLowerCase();
       const cName = (item.customer_name || '').toLowerCase();
       const pName = (item.project_name || '').toLowerCase();
       const sAddr = (item.site_address || '').toLowerCase();
@@ -672,14 +711,26 @@ export default function QuotationPageView() {
     });
   }, [quotations, search]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredQuotations.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedQuotations = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredQuotations.slice(start, start + pageSize);
+  }, [filteredQuotations, safeCurrentPage, pageSize]);
+
   // ==========================================
   // ITEM AMOUNTS & TOTALS CALCULATION
   // ==========================================
-  // Item Total = Quantity × Rate
-  const calculateItemAmount = (qty, rate) => {
+  // Item Total = Quantity × Rate × Days
+  const calculateItemAmount = (qty, rate, days) => {
     const q = parseInt(qty, 10) || 0;
     const r = parseFloat(rate) || 0;
-    return (q * r).toFixed(2);
+    const d = parseInt(days, 10) || 0;
+    return (q * r * d).toFixed(2);
   };
 
   // Material Items Total = First Item Total + Second Item Total
@@ -687,14 +738,16 @@ export default function QuotationPageView() {
     if (!Array.isArray(items) || items.length === 0) return 0;
     const q = parseInt(items[0]?.qty, 10) || 0;
     const r = parseFloat(items[0]?.rate) || 0;
-    return q * r;
+    const d = parseInt(items[0]?.days, 10) || 0;
+    return q * r * d;
   }, [items]);
 
   const secondItemTotal = useMemo(() => {
     if (!Array.isArray(items) || items.length < 2) return 0;
     const q = parseInt(items[1]?.qty, 10) || 0;
     const r = parseFloat(items[1]?.rate) || 0;
-    return q * r;
+    const d = parseInt(items[1]?.days, 10) || 0;
+    return q * r * d;
   }, [items]);
 
   const materialItemsTotal = useMemo(() => {
@@ -782,7 +835,7 @@ export default function QuotationPageView() {
           if (!item.days || parseInt(item.days, 10) <= 0) {
             item.days = '30';
           }
-          item.amount = calculateItemAmount(item.qty, defaultRate);
+          item.amount = calculateItemAmount(item.qty, defaultRate, item.days);
         } else {
           item.material_id = '';
           item.material_name = '';
@@ -793,13 +846,14 @@ export default function QuotationPageView() {
         const cleanVal = (field === 'rate')
           ? sanitizeDecimal(value)
           : (field === 'qty' || field === 'days')
-          ? String(value).replace(/\D/g, '')
-          : value;
+            ? String(value).replace(/\D/g, '')
+            : value;
         item[field] = cleanVal;
-        if (field === 'qty' || field === 'rate') {
+        if (field === 'qty' || field === 'rate' || field === 'days') {
           item.amount = calculateItemAmount(
             field === 'qty' ? cleanVal : item.qty,
-            field === 'rate' ? cleanVal : item.rate
+            field === 'rate' ? cleanVal : item.rate,
+            field === 'days' ? cleanVal : item.days
           );
         }
       }
@@ -861,6 +915,7 @@ export default function QuotationPageView() {
   // ACTION: CREATE
   // ==========================================
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     if (materials.length === 0) {
       fetchMaterials();
     }
@@ -925,8 +980,9 @@ export default function QuotationPageView() {
         transport_taken_or_return: parseFloat(form.transport_taken_or_return) || 0,
         total_deposit_amount: parseFloat(form.total_deposit_amount) || 0,
         notes: form.notes?.trim() || null,
-        date: form.date ? new Date(form.date).toISOString() : new Date().toISOString(),
+        date: form.date ? toMySqlDateTime(form.date) : toMySqlDateTime(getCurrentLocalDateTime()),
         items: items.map((it) => ({
+          id: it.db_id || null,
           material_id: Number(it.material_id),
           qty: parseInt(it.qty, 10) || 0,
           rate: parseFloat(it.rate) || 0,
@@ -949,7 +1005,7 @@ export default function QuotationPageView() {
       }
 
       setIsCreateOpen(false);
-      showToast(`Quotation ${data.quotation?.quotation_number} created successfully!`, 'success');
+      showToast(`Quotation ${data.quotation?.id} created successfully!`, 'success');
       await fetchQuotations();
     } catch (err) {
       console.error('Error creating quotation:', err);
@@ -963,6 +1019,7 @@ export default function QuotationPageView() {
   // ACTION: EDIT
   // ==========================================
   const handleOpenEdit = async (quotation) => {
+    if (!canEdit) return;
     setActiveQuotation(quotation);
     setFormErrors({});
     if (materials.length === 0) {
@@ -982,29 +1039,18 @@ export default function QuotationPageView() {
 
     try {
       // Fetch fresh complete details with items
-      const res = await fetch(`/api/quotations/${quotation.quotation_number}`);
+      const res = await fetch(`/api/quotations/${quotation.id}`);
       const data = await res.json();
 
       if (data.success && data.quotation) {
         const q = data.quotation;
-        let dateVal = '';
-        if (q.date) {
-          try {
-            const d = new Date(q.date);
-            if (!isNaN(d.getTime())) {
-              const pad = (n) => String(n).padStart(2, '0');
-              dateVal = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
-            }
-          } catch {
-            dateVal = '';
-          }
-        }
+        const dateVal = toDateTimeLocalValue(q.date);
 
         const savedLoading = parseFloat(q.loading_or_unloading_charge_at_godown) || 0;
         const rawItems = Array.isArray(q.items) && q.items.length > 0 ? q.items : [];
-        const it1Total = (parseInt(rawItems[0]?.qty, 10) || 0) * (parseFloat(rawItems[0]?.rate) || 0);
+        const it1Total = (parseInt(rawItems[0]?.qty, 10) || 0) * (parseFloat(rawItems[0]?.rate) || 0) * (parseInt(rawItems[0]?.days, 10) || 0);
         const it2Total = rawItems.length > 1
-          ? (parseInt(rawItems[1]?.qty, 10) || 0) * (parseFloat(rawItems[1]?.rate) || 0)
+          ? (parseInt(rawItems[1]?.qty, 10) || 0) * (parseFloat(rawItems[1]?.rate) || 0) * (parseInt(rawItems[1]?.days, 10) || 0)
           : 0;
         const qMatTotal = it1Total + it2Total;
 
@@ -1023,7 +1069,7 @@ export default function QuotationPageView() {
         }
 
         setForm({
-          quotation_number: q.quotation_number,
+          id: q.id,
           date: dateVal,
           customer_name: q.customer_name || '',
           party_id: q.party_id || null,
@@ -1043,8 +1089,8 @@ export default function QuotationPageView() {
             (q.total_deposit_amount && parseFloat(q.total_deposit_amount) > 0)
               ? String(q.total_deposit_amount)
               : (q.total_deposite_amount && parseFloat(q.total_deposite_amount) > 0)
-              ? String(q.total_deposite_amount)
-              : '',
+                ? String(q.total_deposite_amount)
+                : '',
           notes: q.notes || '',
         });
 
@@ -1072,14 +1118,16 @@ export default function QuotationPageView() {
             rawItems.map((it) => {
               const qtyStr = it.qty !== undefined && it.qty !== null ? String(parseInt(it.qty, 10) || 1) : '1';
               const rateStr = it.rate && parseFloat(it.rate) > 0 ? String(it.rate) : '';
+              const daysStr = it.days !== undefined && it.days !== null ? String(it.days) : '30';
               return {
                 id: it.id || Date.now() + Math.random(),
+                db_id: it.id || null,
                 material_id: String(it.material_id),
                 material_name: it.material_name || '',
                 qty: qtyStr,
                 rate: rateStr,
-                days: it.days !== undefined && it.days !== null ? String(it.days) : '30',
-                amount: calculateItemAmount(qtyStr, rateStr),
+                days: daysStr,
+                amount: calculateItemAmount(qtyStr, rateStr, daysStr),
                 remarks: it.remarks || '',
               };
             })
@@ -1142,8 +1190,9 @@ export default function QuotationPageView() {
         transport_taken_or_return: parseFloat(form.transport_taken_or_return) || 0,
         total_deposit_amount: parseFloat(form.total_deposit_amount) || 0,
         notes: form.notes?.trim() || null,
-        date: form.date ? new Date(form.date).toISOString() : undefined,
+        date: form.date ? toMySqlDateTime(form.date) : undefined,
         items: items.map((it) => ({
+          id: it.db_id || null,
           material_id: Number(it.material_id),
           qty: parseInt(it.qty, 10) || 0,
           rate: parseFloat(it.rate) || 0,
@@ -1153,7 +1202,7 @@ export default function QuotationPageView() {
         })),
       };
 
-      const res = await fetch(`/api/quotations/${activeQuotation.quotation_number}`, {
+      const res = await fetch(`/api/quotations/${activeQuotation.id}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
@@ -1166,7 +1215,7 @@ export default function QuotationPageView() {
       }
 
       setIsEditOpen(false);
-      showToast(`Quotation ${activeQuotation.quotation_number} updated successfully!`, 'success');
+      showToast(`Quotation ${activeQuotation.id} updated successfully!`, 'success');
       await fetchQuotations();
     } catch (err) {
       console.error('Error updating quotation:', err);
@@ -1180,6 +1229,7 @@ export default function QuotationPageView() {
   // ACTION: DELETE
   // ==========================================
   const handleOpenDelete = (quotation) => {
+    if (!canDelete) return;
     setActiveQuotation(quotation);
     setIsDeleteOpen(true);
   };
@@ -1189,7 +1239,7 @@ export default function QuotationPageView() {
 
     setSubmitting(true);
     try {
-      const res = await fetch(`/api/quotations/${activeQuotation.quotation_number}`, {
+      const res = await fetch(`/api/quotations/${activeQuotation.id}`, {
         method: 'DELETE',
       });
 
@@ -1200,7 +1250,7 @@ export default function QuotationPageView() {
       }
 
       setIsDeleteOpen(false);
-      showToast(`Quotation ${activeQuotation.quotation_number} deleted successfully.`, 'success');
+      showToast(`Quotation ${activeQuotation.id} deleted successfully.`, 'success');
       await fetchQuotations();
     } catch (err) {
       console.error('Error deleting quotation:', err);
@@ -1214,7 +1264,7 @@ export default function QuotationPageView() {
   // ACTION: DOWNLOAD PDF
   // ==========================================
   const handleDownloadPdf = async (quotation) => {
-    const qNum = quotation.quotation_number;
+    const qNum = quotation.id;
     try {
       setDownloadingId(qNum);
       const res = await fetch(`/api/quotations/${qNum}/pdf`);
@@ -1243,6 +1293,27 @@ export default function QuotationPageView() {
   };
 
   // ==========================================
+  // ACTION: VIEW QUOTATION (READ-ONLY)
+  // ==========================================
+  const handleOpenView = async (quotation) => {
+    setActiveQuotation(quotation);
+    setIsViewOpen(true);
+    setViewLoading(true);
+
+    try {
+      const res = await fetch(`/api/quotations/${quotation.id}`);
+      const data = await res.json();
+      if (data.success && data.quotation) {
+        setActiveQuotation(data.quotation);
+      }
+    } catch (err) {
+      console.error('Error viewing quotation:', err);
+    } finally {
+      setViewLoading(false);
+    }
+  };
+
+  // ==========================================
   // RENDER
   // ==========================================
   return (
@@ -1252,28 +1323,48 @@ export default function QuotationPageView() {
 
       {/* Main Quotations Section */}
       <section className="ps-table-section" aria-labelledby="quotations-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge">
-              <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
-                <polyline points="14 2 14 8 20 8" />
-                <line x1="16" y1="13" x2="8" y2="13" />
-                <line x1="16" y1="17" x2="8" y2="17" />
-                <polyline points="10 9 9 9 8 9" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z" />
+                    <polyline points="14 2 14 8 20 8" />
+                    <line x1="16" y1="13" x2="8" y2="13" />
+                    <line x1="16" y1="17" x2="8" y2="17" />
+                    <polyline points="10 9 9 9 8 9" />
+                  </svg>
+                </div>
+                <h2 id="quotations-heading" className="ps-section-title">
+                  <span>Quotations</span>
+                  <span className="saas-count-pill">{quotations.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Manage customer centering material rental quotations, calculate charges, and download official PDF quotations.
+              </p>
             </div>
-            <h2 id="quotations-heading" className="ps-section-title">
-              Quotations ({quotations.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreate}
+                id="create-quotation-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Quotation</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Manage customer centering material rental quotations, calculate charges, and download official PDF quotations.
-          </p>
-
-          {/* Search Bar + Create Quotation Button */}
-          <div className="ps-toolbar-row">
+          {/* Search Bar + Reset Button */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1308,21 +1399,22 @@ export default function QuotationPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreate}
-              id="create-quotation-btn"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Quotation</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
         {/* Quotations Table Card */}
-        <div className="ps-fixed-table-card" style={{ height: 'auto', minHeight: '400px' }}>
+        <div className="ps-fixed-table-card">
           {loading ? (
             <div className="um-loading-state">
               <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
@@ -1344,7 +1436,7 @@ export default function QuotationPageView() {
                   ? `No quotation records found matching "${search}". Try searching by customer, project, or quotation number.`
                   : 'Start by creating your first rental quotation using the "Create Quotation" button above.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreate}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -1355,133 +1447,280 @@ export default function QuotationPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="quotations-data-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 110 }}>Quotation No</th>
-                    <th style={{ width: 160 }}>Date &amp; Time</th>
-                    <th>Customer Name</th>
-                    <th>Project Name</th>
-                    <th>Site Address</th>
-                    <th style={{ textAlign: 'right', width: 150 }}>Deposit Amount</th>
-                    <th style={{ textAlign: 'right', width: 130 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredQuotations.map((q) => (
-                    <tr key={q.quotation_number} className="ps-table-row" id={`quotation-row-${q.quotation_number}`}>
-                      {/* Quotation Number */}
-                      <td>
-                        <span className="quotation-number-badge">
-                          {q.quotation_number}
-                        </span>
-                      </td>
-
-                      {/* Date & Time */}
-                      <td>
-                        <span className="ps-info-text" style={{ fontSize: '0.84rem' }}>
-                          {formatDateTime(q.date || q.created_at)}
-                        </span>
-                      </td>
-
-                      {/* Customer Name */}
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name" style={{ fontWeight: 600 }}>
-                            {q.customer_name}
-                          </span>
-                          {q.items_count !== undefined && (
-                            <span className="ps-tag tag-unregistered" style={{ alignSelf: 'flex-start', fontSize: '0.72rem' }}>
-                              {q.items_count} Item{q.items_count === 1 ? '' : 's'}
+            <>
+              {/* Desktop Table */}
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="quotations-data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 110 }}>Quotation No</th>
+                        <th style={{ width: 160 }}>Date &amp; Time</th>
+                        <th>Customer Name</th>
+                        <th>Project Name</th>
+                        <th>Site Address</th>
+                        <th style={{ textAlign: 'right', width: 150 }}>Taxable Amount</th>
+                        <th style={{ textAlign: 'right', width: 150 }}>Deposit Amount</th>
+                        <th style={{ textAlign: 'right', width: 160 }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedQuotations.map((q) => (
+                        <tr key={q.id} className="ps-table-row" id={`quotation-row-${q.id}`}>
+                          {/* Quotation Number */}
+                          <td>
+                            <span className="quotation-number-badge">
+                              {q.id}
                             </span>
+                          </td>
+
+                          {/* Date & Time */}
+                          <td>
+                            <span className="ps-info-text" style={{ fontSize: '0.84rem' }}>
+                              {formatDateTime(q.date)}
+                            </span>
+                          </td>
+
+                          {/* Customer Name */}
+                          <td>
+                            <div className="ps-name-cell">
+                              <span className="ps-party-name" style={{ fontWeight: 600 }}>
+                                {q.customer_name}
+                              </span>
+                              {q.items_count !== undefined && (
+                                <span className="ps-tag tag-unregistered" style={{ alignSelf: 'flex-start', fontSize: '0.72rem' }}>
+                                  {q.items_count} Item{q.items_count === 1 ? '' : 's'}
+                                </span>
+                              )}
+                            </div>
+                          </td>
+
+                          {/* Project Name */}
+                          <td>
+                            <span className="ps-info-text">
+                              {q.project_name || <span className="text-muted">—</span>}
+                            </span>
+                          </td>
+
+                          {/* Site Address */}
+                          <td>
+                            <span className="ps-place-text" style={{ maxWidth: 220, display: 'inline-block' }}>
+                              {q.site_address || <span className="text-muted">—</span>}
+                            </span>
+                          </td>
+
+                          {/* Taxable Amount */}
+                          <td style={{ textAlign: 'right' }}>
+                            <span style={{ fontWeight: 700, color: 'var(--slate-700)', fontFamily: 'monospace, var(--font-sans)' }}>
+                              {formatCurrency(calculateTaxableAmount(q))}
+                            </span>
+                          </td>
+
+                          {/* Total Deposit Amount */}
+                          <td style={{ textAlign: 'right' }}>
+                            <span style={{ fontWeight: 700, color: 'var(--slate-800)', fontFamily: 'monospace, var(--font-sans)' }}>
+                              {formatCurrency(q.total_deposit_amount || q.total_deposite_amount || 0)}
+                            </span>
+                          </td>
+
+                          {/* Actions */}
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end', gap: '6px' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn view-btn"
+                                title={`View Quotation ${q.id}`}
+                                onClick={() => handleOpenView(q)}
+                                id={`view-quotation-${q.id}`}
+                                aria-label={`View Quotation ${q.id}`}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </svg>
+                              </button>
+
+                              <button
+                                type="button"
+                                className="um-action-btn pdf-btn"
+                                title={`Download PDF for Quotation ${q.id}`}
+                                onClick={() => handleDownloadPdf(q)}
+                                disabled={downloadingId === q.id}
+                                id={`download-pdf-${q.id}`}
+                                aria-label={`Download PDF Quotation ${q.id}`}
+                              >
+                                {downloadingId === q.id ? (
+                                  <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                                ) : (
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                  </svg>
+                                )}
+                              </button>
+
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title={`Edit Quotation ${q.id}`}
+                                  onClick={() => handleOpenEdit(q)}
+                                  id={`edit-quotation-${q.id}`}
+                                  aria-label={`Edit Quotation ${q.id}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete Quotation ${q.id}`}
+                                  onClick={() => handleOpenDelete(q)}
+                                  id={`delete-quotation-${q.id}`}
+                                  aria-label={`Delete Quotation ${q.id}`}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    <line x1="10" y1="11" x2="10" y2="17" />
+                                    <line x1="14" y1="11" x2="14" y2="17" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedQuotations.map((q) => (
+                  <div key={`mobile-quotation-${q.id}`} className="saas-mobile-card">
+                    <div className="saas-mobile-card-top">
+                      <span className="saas-mobile-id-badge">
+                        # {q.id}
+                      </span>
+
+                      <div className="saas-mobile-card-actions">
+                        <button
+                          type="button"
+                          className="um-action-btn view-btn"
+                          title={`View Quotation ${q.id}`}
+                          onClick={() => handleOpenView(q)}
+                          aria-label={`View Quotation ${q.id}`}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                            <circle cx="12" cy="12" r="3" />
+                          </svg>
+                        </button>
+                        <button
+                          type="button"
+                          className="um-action-btn pdf-btn"
+                          title={`Download PDF for Quotation ${q.id}`}
+                          onClick={() => handleDownloadPdf(q)}
+                          disabled={downloadingId === q.id}
+                          aria-label={`Download PDF Quotation ${q.id}`}
+                        >
+                          {downloadingId === q.id ? (
+                            <div className="spinner" style={{ width: 12, height: 12, borderWidth: 2 }} />
+                          ) : (
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                              <polyline points="7 10 12 15 17 10" />
+                              <line x1="12" y1="15" x2="12" y2="3" />
+                            </svg>
                           )}
-                        </div>
-                      </td>
-
-                      {/* Project Name */}
-                      <td>
-                        <span className="ps-info-text">
-                          {q.project_name || <span className="text-muted">—</span>}
-                        </span>
-                      </td>
-
-                      {/* Site Address */}
-                      <td>
-                        <span className="ps-place-text" style={{ maxWidth: 220, display: 'inline-block' }}>
-                          {q.site_address || <span className="text-muted">—</span>}
-                        </span>
-                      </td>
-
-                      {/* Total Deposit Amount */}
-                      <td style={{ textAlign: 'right' }}>
-                        <span style={{ fontWeight: 700, color: 'var(--slate-800)', fontFamily: 'monospace, var(--font-sans)' }}>
-                          {formatCurrency(q.total_deposit_amount || q.total_deposite_amount || 0)}
-                        </span>
-                      </td>
-
-                      {/* Actions */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end', gap: '6px' }}>
-                          {/* Download PDF Action */}
-                          <button
-                            type="button"
-                            className="um-action-btn pdf-btn"
-                            title={`Download PDF for Quotation ${q.quotation_number}`}
-                            onClick={() => handleDownloadPdf(q)}
-                            disabled={downloadingId === q.quotation_number}
-                            id={`download-pdf-${q.quotation_number}`}
-                            aria-label={`Download PDF Quotation ${q.quotation_number}`}
-                          >
-                            {downloadingId === q.quotation_number ? (
-                              <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
-                            ) : (
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-                                <polyline points="7 10 12 15 17 10" />
-                                <line x1="12" y1="15" x2="12" y2="3" />
-                              </svg>
-                            )}
-                          </button>
-
-                          {/* Edit Action */}
+                        </button>
+                        {canEdit && (
                           <button
                             type="button"
                             className="um-action-btn edit-btn"
-                            title={`Edit Quotation ${q.quotation_number}`}
+                            title={`Edit Quotation ${q.id}`}
                             onClick={() => handleOpenEdit(q)}
-                            id={`edit-quotation-${q.quotation_number}`}
-                            aria-label={`Edit Quotation ${q.quotation_number}`}
+                            aria-label={`Edit Quotation ${q.id}`}
                           >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                             </svg>
                           </button>
-
-                          {/* Delete Action */}
+                        )}
+                        {canDelete && (
                           <button
                             type="button"
                             className="um-action-btn delete-btn"
-                            title={`Delete Quotation ${q.quotation_number}`}
+                            title={`Delete Quotation ${q.id}`}
                             onClick={() => handleOpenDelete(q)}
-                            id={`delete-quotation-${q.quotation_number}`}
-                            aria-label={`Delete Quotation ${q.quotation_number}`}
+                            aria-label={`Delete Quotation ${q.id}`}
                           >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                               <polyline points="3 6 5 6 21 6" />
                               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                              <line x1="10" y1="11" x2="10" y2="17" />
-                              <line x1="14" y1="11" x2="14" y2="17" />
                             </svg>
                           </button>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="saas-mobile-card-lines">
+                      <div className="saas-mobile-card-line" style={{ justifyContent: 'space-between', alignItems: 'center' }}>
+                        <span style={{ fontWeight: 700, color: '#0f172a' }}>{q.customer_name}</span>
+                        {q.items_count !== undefined && (
+                          <span className="saas-inline-pill">
+                            {q.items_count} Item{q.items_count === 1 ? '' : 's'}
+                          </span>
+                        )}
+                      </div>
+
+                      {q.project_name && (
+                        <div className="saas-mobile-card-line" style={{ color: '#475569' }}>
+                          <span style={{ fontWeight: 600 }}>Project:</span> {q.project_name}
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+                      )}
+
+                      {q.site_address && (
+                        <div className="saas-mobile-card-line">
+                          <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                            <circle cx="12" cy="10" r="3" />
+                          </svg>
+                          <span>{q.site_address}</span>
+                        </div>
+                      )}
+
+                      <div className="saas-mobile-card-footer">
+                        <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                          {formatDateTime(q.date)} · Taxable {formatCurrency(calculateTaxableAmount(q))}
+                        </span>
+                        <span className="saas-mobile-amount">
+                          {formatCurrency(q.total_deposit_amount || q.total_deposite_amount || 0)}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              <TablePaginationBar
+                totalItems={filteredQuotations.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="entries"
+              />
+            </>
           )}
         </div>
       </section>
@@ -1514,7 +1753,7 @@ export default function QuotationPageView() {
                 </div>
                 <div>
                   <h3 id="quotation-modal-title" className="um-modal-title">
-                    {isEditOpen ? `Edit Quotation ${form.quotation_number}` : 'Create New Quotation'}
+                    {isEditOpen ? `Edit Quotation ${form.id}` : 'Create New Quotation'}
                   </h3>
                   <p className="um-modal-subtitle">
                     {isEditOpen
@@ -1569,7 +1808,7 @@ export default function QuotationPageView() {
                     <input
                       type="text"
                       className="um-form-input no-icon"
-                      value={isEditOpen ? form.quotation_number : 'Auto-generated on save'}
+                      value={isEditOpen ? form.id : 'Auto-generated on save'}
                       readOnly
                       disabled
                       style={{
@@ -1646,6 +1885,8 @@ export default function QuotationPageView() {
                             aria-label="Clear selection"
                             onMouseDown={(e) => {
                               e.preventDefault();
+                              selectedPartyIdRef.current = null;
+                              customerNameValRef.current = '';
                               setForm((prev) => ({
                                 ...prev,
                                 customer_name: '',
@@ -1737,19 +1978,26 @@ export default function QuotationPageView() {
                           padding: '4px 0',
                         }}
                       >
-                        {filteredPartyNames.length > 0 ? (
-                          filteredPartyNames.map((partyName, idx) => {
-                            const isSelected = form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
+                        {filteredPartyOptions.length > 0 ? (
+                          filteredPartyOptions.map((party, idx) => {
+                            const partyName = party.party_name;
+                            const isSelected = form.party_id
+                              ? String(form.party_id) === String(party.id)
+                              : form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
                             const isHighlighted = idx === highlightedIndex;
+                            const isDuplicate = duplicatePartyNames.has(partyName.toLowerCase());
+                            const duplicateHint = isDuplicate
+                              ? [party.place, party.mobile].filter(Boolean).join(' • ') || `ID #${party.id}`
+                              : '';
 
                             return (
                               <div
-                                key={partyName}
+                                key={party.id || `${partyName}-${idx}`}
                                 role="option"
                                 aria-selected={isSelected}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  handleSelectParty(partyName);
+                                  handleSelectParty(party);
                                 }}
                                 onMouseEnter={() => setHighlightedIndex(idx)}
                                 style={{
@@ -1762,12 +2010,20 @@ export default function QuotationPageView() {
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'space-between',
+                                  gap: 8,
                                   transition: 'background 0.1s ease',
                                 }}
                               >
-                                <span>{partyName}</span>
+                                <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                  <span>{partyName}</span>
+                                  {duplicateHint && (
+                                    <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 400 }}>
+                                      ({duplicateHint})
+                                    </span>
+                                  )}
+                                </span>
                                 {isSelected && (
-                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                                     <polyline points="20 6 9 17 4 12" />
                                   </svg>
                                 )}
@@ -1776,7 +2032,7 @@ export default function QuotationPageView() {
                           })
                         ) : (
                           <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                            {partyNames.length === 0 && !partiesLoading ? (
+                            {partyOptions.length === 0 && !partiesLoading ? (
                               <span>No parties available in database. Please create a party first.</span>
                             ) : (
                               <>
@@ -1870,10 +2126,10 @@ export default function QuotationPageView() {
                           !form.customer_name
                             ? "Select customer name first..."
                             : sitesLoading
-                            ? "Loading sites..."
-                            : sitesList.length === 0
-                            ? "No sites available for this customer"
-                            : "Search or select site address..."
+                              ? "Loading sites..."
+                              : sitesList.length === 0
+                                ? "No sites available for this customer"
+                                : "Search or select site address..."
                         }
                         value={form.site_address}
                         onChange={handleSiteAddressChange}
@@ -2186,7 +2442,7 @@ export default function QuotationPageView() {
                   {/* Totals Summary Footer */}
                   <div className="quotation-totals-footer" style={{ borderTop: '1px solid #e2e8f0', background: '#f8fafc' }}>
                     <span style={{ fontSize: '0.82rem', color: '#64748b' }}>
-                      Calculated as: <code>Item Total = Quantity × Rate</code>
+                      Calculated as: <code>Item Total = Quantity × Rate × Days</code>
                     </span>
 
                     <div className="quotation-total-display">
@@ -2310,7 +2566,7 @@ export default function QuotationPageView() {
                     className="btn-secondary"
                     style={{ marginRight: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6 }}
                     onClick={() => handleDownloadPdf(activeQuotation)}
-                    disabled={downloadingId === activeQuotation.quotation_number}
+                    disabled={downloadingId === activeQuotation.id}
                   >
                     <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                       <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
@@ -2398,7 +2654,7 @@ export default function QuotationPageView() {
 
             <div className="um-modal-body">
               <p style={{ fontSize: '0.92rem', color: 'var(--slate-700)', lineHeight: 1.5, marginBottom: 12 }}>
-                Are you sure you want to delete <strong>Quotation {activeQuotation.quotation_number}</strong> for customer <strong>&quot;{activeQuotation.customer_name}&quot;</strong>?
+                Are you sure you want to delete <strong>Quotation {activeQuotation.id}</strong> for customer <strong>&quot;{activeQuotation.customer_name}&quot;</strong>?
               </p>
               <p style={{ fontSize: '0.84rem', color: 'var(--rose-600)', background: 'var(--rose-50)', padding: '10px 14px', borderRadius: 8, border: '1px solid var(--rose-200)' }}>
                 <strong>Warning:</strong> All associated quotation material items will also be permanently deleted. This action cannot be reversed.
@@ -2430,6 +2686,288 @@ export default function QuotationPageView() {
                 ) : (
                   <span>Delete Quotation</span>
                 )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================== */}
+      {/* MODAL: VIEW QUOTATION DETAILS (READ-ONLY)  */}
+      {/* ========================================== */}
+      {isViewOpen && activeQuotation && (
+        <div
+          className="um-modal-backdrop"
+          onClick={() => setIsViewOpen(false)}
+        >
+          <div
+            className="um-modal-dialog modal-challan"
+            onClick={(e) => e.stopPropagation()}
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="view-quotation-modal-title"
+          >
+            <div className="um-modal-header">
+              <div className="um-modal-header-info">
+                <div className="um-modal-header-icon" style={{ background: '#f0f9ff', color: '#0369a1' }}>
+                  <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                    <circle cx="12" cy="12" r="3" />
+                  </svg>
+                </div>
+                <div>
+                  <h3 id="view-quotation-modal-title" className="um-modal-title">
+                    Quotation {activeQuotation.id}
+                  </h3>
+                  <p className="um-modal-subtitle">
+                    Complete quotation breakdown, material items, charges, and GST details
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                className="um-modal-close-btn"
+                onClick={() => setIsViewOpen(false)}
+                aria-label="Close dialog"
+              >
+                <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
+                </svg>
+              </button>
+            </div>
+
+            <div className="um-modal-body" style={{ maxHeight: 'calc(88vh - 120px)', overflowY: 'auto' }}>
+              {viewLoading ? (
+                <div className="um-loading-state" style={{ minHeight: 180 }}>
+                  <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
+                  <span>Loading full quotation details...</span>
+                </div>
+              ) : (
+                (() => {
+                  const qItems = Array.isArray(activeQuotation.items) ? activeQuotation.items : [];
+                  const matTotal = qItems.reduce((sum, it) => sum + (parseFloat(it.amount) || 0), 0);
+                  const loadingCharge = parseFloat(activeQuotation.loading_or_unloading_charge_at_godown) || 0;
+                  const transportCharge = parseFloat(activeQuotation.transport_taken_or_return) || 0;
+                  const depositAmount =
+                    parseFloat(activeQuotation.total_deposit_amount ?? activeQuotation.total_deposite_amount) || 0;
+                  const taxableAmount =
+                    activeQuotation.taxable_amount !== undefined && activeQuotation.taxable_amount !== null
+                      ? Number(activeQuotation.taxable_amount) || 0
+                      : calculateTaxableAmount(activeQuotation);
+
+                  const joinedSiteAddr = formatFullAddress({
+                    site_address1: activeQuotation.site_address1,
+                    site_address_line2: activeQuotation.site_address_line2,
+                    place: activeQuotation.site_place,
+                    state: activeQuotation.site_state,
+                    pincode: activeQuotation.site_pincode,
+                  });
+                  const siteDisplay = activeQuotation.site_address || joinedSiteAddr || '—';
+
+                  const gstRateLabel =
+                    activeQuotation.site_gst_rate !== null &&
+                      activeQuotation.site_gst_rate !== undefined &&
+                      activeQuotation.site_gst_rate !== ''
+                      ? `${activeQuotation.site_gst_rate}%`
+                      : '';
+                  let gstDisplay = 'Exempt / Not Applicable';
+                  if (activeQuotation.site_sgst_cgst) {
+                    gstDisplay = `SGST + CGST${gstRateLabel ? ` (${gstRateLabel})` : ''}`;
+                  } else if (activeQuotation.site_igst) {
+                    gstDisplay = `IGST${gstRateLabel ? ` (${gstRateLabel})` : ''}${activeQuotation.site_sez ? ' • SEZ' : ''}`;
+                  }
+                  const gstin = activeQuotation.site_ship_to_gstin || activeQuotation.party_gst_number || '';
+
+                  return (
+                    <>
+                      {/* Summary Grid */}
+                      <div className="challan-view-grid">
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Quotation Number</span>
+                          <span className="challan-view-val" style={{ color: '#0369a1' }}>
+                            {activeQuotation.id}
+                          </span>
+                        </div>
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Quotation Date</span>
+                          <span className="challan-view-val">
+                            {formatDateTime(activeQuotation.date)}
+                          </span>
+                        </div>
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Party Name</span>
+                          <span className="challan-view-val" style={{ fontWeight: 700 }}>
+                            {activeQuotation.party_name_joined || activeQuotation.customer_name || '—'}
+                          </span>
+                        </div>
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Mobile Number</span>
+                          <span className="challan-view-val">
+                            {activeQuotation.mobile_number || activeQuotation.party_mobile || '—'}
+                          </span>
+                        </div>
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Project Name</span>
+                          <span className="challan-view-val">
+                            {activeQuotation.project_name || '—'}
+                          </span>
+                        </div>
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">Site Name</span>
+                          <span className="challan-view-val">
+                            {siteDisplay}
+                          </span>
+                        </div>
+
+                        {(activeQuotation.from_date || activeQuotation.to_date) && (
+                          <div className="challan-view-item">
+                            <span className="challan-view-label">Period (From – To)</span>
+                            <span className="challan-view-val">
+                              {activeQuotation.from_date || '—'} to {activeQuotation.to_date || '—'}
+                            </span>
+                          </div>
+                        )}
+
+                        <div className="challan-view-item">
+                          <span className="challan-view-label">GST Details</span>
+                          <span className="challan-view-val">
+                            {gstDisplay}
+                            {gstin ? (
+                              <span style={{ display: 'block', fontSize: '0.78rem', color: '#475569', fontFamily: 'monospace' }}>
+                                GSTIN: {gstin}
+                              </span>
+                            ) : null}
+                          </span>
+                        </div>
+                      </div>
+
+                      {activeQuotation.customer_address && (
+                        <div style={{ background: '#f8fafc', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: '0.85rem' }}>
+                          <span style={{ fontWeight: 600, color: '#475569', display: 'block', marginBottom: 2 }}>Customer Address:</span>
+                          <span style={{ color: '#1e293b' }}>{activeQuotation.customer_address}</span>
+                        </div>
+                      )}
+
+                      {activeQuotation.notes && (
+                        <div style={{ background: '#f8fafc', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: '0.85rem' }}>
+                          <span style={{ fontWeight: 600, color: '#475569', display: 'block', marginBottom: 2 }}>Notes:</span>
+                          <span style={{ color: '#1e293b' }}>{activeQuotation.notes}</span>
+                        </div>
+                      )}
+
+                      {/* Material Items Table */}
+                      <div className="quotation-items-container" style={{ margin: '8px 0' }}>
+                        <div className="quotation-items-header">
+                          <div className="quotation-items-title">
+                            <span>Quotation Material Items ({qItems.length})</span>
+                          </div>
+                        </div>
+
+                        <div className="quotation-items-table-wrap">
+                          {qItems.length > 0 ? (
+                            <table className="quotation-items-table">
+                              <thead>
+                                <tr>
+                                  <th style={{ width: 40, textAlign: 'center' }}>#</th>
+                                  <th>Material Name</th>
+                                  <th style={{ width: 90, textAlign: 'center' }}>Qty</th>
+                                  <th style={{ width: 110, textAlign: 'right' }}>Rate</th>
+                                  <th style={{ width: 80, textAlign: 'center' }}>Days</th>
+                                  <th style={{ width: 130, textAlign: 'right' }}>Amount</th>
+                                  <th>Remarks</th>
+                                </tr>
+                              </thead>
+                              <tbody>
+                                {qItems.map((it, idx) => (
+                                  <tr key={it.id || idx}>
+                                    <td style={{ textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
+                                    <td style={{ fontWeight: 600 }}>{it.material_name || `Material #${it.material_id}`}</td>
+                                    <td style={{ textAlign: 'center', fontWeight: 700 }}>{Number(it.qty) || 0}</td>
+                                    <td style={{ textAlign: 'right', fontFamily: 'monospace' }}>{formatCurrency(it.rate || 0)}</td>
+                                    <td style={{ textAlign: 'center', color: '#475569' }}>{Number(it.days) || 0}</td>
+                                    <td style={{ textAlign: 'right', fontWeight: 700, fontFamily: 'monospace', color: '#0f172a' }}>
+                                      {formatCurrency(it.amount || 0)}
+                                    </td>
+                                    <td style={{ color: '#64748b', fontSize: '0.85rem' }}>{it.remarks || '—'}</td>
+                                  </tr>
+                                ))}
+                              </tbody>
+                            </table>
+                          ) : (
+                            <div style={{ padding: '24px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+                              No material items recorded for this quotation.
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Charges & Totals Summary Footer */}
+                      <div style={{ background: '#f8fafc', padding: '16px', borderRadius: 10, border: '1px solid #e2e8f0', marginTop: 6 }}>
+                        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 14 }}>
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b' }}>Material Items Total</div>
+                            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#1e293b', fontFamily: 'monospace' }}>
+                              {formatCurrency(matTotal)}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b' }}>Loading / Unloading (Godown)</div>
+                            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#1e293b', fontFamily: 'monospace' }}>
+                              {formatCurrency(loadingCharge)}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b' }}>Transport Taken / Return</div>
+                            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#1e293b', fontFamily: 'monospace' }}>
+                              {formatCurrency(transportCharge)}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#0369a1', fontWeight: 600 }}>Taxable Amount</div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#0369a1', fontFamily: 'monospace' }}>
+                              {formatCurrency(taxableAmount)}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#64748b', fontWeight: 600 }}>Deposit Amount</div>
+                            <div style={{ fontSize: '1.1rem', fontWeight: 800, color: '#1e293b', fontFamily: 'monospace' }}>
+                              {formatCurrency(depositAmount)}
+                            </div>
+                          </div>
+
+                          <div>
+                            <div style={{ fontSize: '0.78rem', color: '#059669', fontWeight: 600 }}>Total Amount</div>
+                            <div style={{ fontSize: '1.15rem', fontWeight: 800, color: '#059669', fontFamily: 'monospace' }}>
+                              {formatCurrency(depositAmount)}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()
+              )}
+            </div>
+
+            <div className="um-modal-footer">
+              <button
+                type="button"
+                className="btn-primary"
+                onClick={() => setIsViewOpen(false)}
+                id="close-view-quotation-btn"
+              >
+                Close
               </button>
             </div>
           </div>

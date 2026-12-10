@@ -2,14 +2,19 @@
 
 import { useState, useEffect, useMemo, useCallback } from 'react';
 import ToastNotification from '@/components/ToastNotification';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function MaterialsPageView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: MATERIALS
   // ==========================================
   const [materials, setMaterials] = useState([]);
   const [loading, setLoading] = useState(true);
   const [search, setSearch] = useState('');
+  const [currentPage, setCurrentPage] = useState(1);
+  const [pageSize, setPageSize] = useState(25);
 
   // ==========================================
   // STATE: TOAST NOTIFICATIONS
@@ -89,10 +94,22 @@ export default function MaterialsPageView() {
     );
   }, [materials, search]);
 
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [search, pageSize]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredMaterials.length / pageSize));
+  const safeCurrentPage = Math.min(currentPage, totalPages);
+  const paginatedMaterials = useMemo(() => {
+    const start = (safeCurrentPage - 1) * pageSize;
+    return filteredMaterials.slice(start, start + pageSize);
+  }, [filteredMaterials, safeCurrentPage, pageSize]);
+
   // ==========================================
   // ACTIONS: CREATE
   // ==========================================
   const handleOpenCreate = () => {
+    if (!canCreate) return;
     setMaterialNameInput('');
     setPerDayRateInput('0.00');
     setPerMonthRateInput('0.00');
@@ -167,6 +184,7 @@ export default function MaterialsPageView() {
   // ACTIONS: EDIT
   // ==========================================
   const handleOpenEdit = (material) => {
+    if (!canEdit) return;
     setActiveMaterial(material);
     setMaterialNameInput(material.material_name || '');
     setPerDayRateInput(
@@ -249,6 +267,7 @@ export default function MaterialsPageView() {
   // ACTIONS: DELETE
   // ==========================================
   const handleOpenDelete = (material) => {
+    if (!canDelete) return;
     setActiveMaterial(material);
     setIsDeleteOpen(true);
   };
@@ -288,24 +307,44 @@ export default function MaterialsPageView() {
 
       {/* MATERIALS SECTION */}
       <section className="ps-table-section ps-single-table-section" aria-labelledby="materials-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge badge-materials">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 10 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge badge-materials">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5" />
+                  </svg>
+                </div>
+                <h2 id="materials-heading" className="ps-section-title">
+                  <span>Materials</span>
+                  <span className="saas-count-pill">{materials.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Manage centering materials, equipment, and structural items.
+              </p>
             </div>
-            <h2 id="materials-heading" className="ps-section-title">
-              Materials ({materials.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreate}
+                id="create-material-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Material</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Manage centering materials, equipment, and structural items.
-          </p>
-
-          {/* Search + Create Material Button in the same horizontal row */}
-          <div className="ps-toolbar-row">
+          {/* Search + Reset */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -340,15 +379,16 @@ export default function MaterialsPageView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreate}
-              id="create-material-btn"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Material</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
@@ -375,7 +415,7 @@ export default function MaterialsPageView() {
                   ? `No material records matching "${search}". Try a different keyword.`
                   : 'Start by creating your first material using the "Create Material" button above.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreate}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -386,94 +426,145 @@ export default function MaterialsPageView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="materials-data-table">
-                <thead>
-                  <tr>
-                    <th>Material Name</th>
-                    <th style={{ textAlign: 'right' }}>Per Day Rate (₹)</th>
-                    <th style={{ textAlign: 'right' }}>Per Month Rate (₹)</th>
-                    <th style={{ textAlign: 'right', minWidth: 100 }}>Actions</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredMaterials.map((material) => (
-                    <tr
-                      key={material.id}
-                      className="ps-table-row"
-                      id={`material-row-${material.id}`}
-                    >
-                      {/* Material Name */}
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
-                            {material.material_name}
-                          </span>
-                        </div>
-                      </td>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="materials-data-table">
+                    <thead>
+                      <tr>
+                        <th>Material Name</th>
+                        <th style={{ textAlign: 'right' }}>Per Day Rate (₹)</th>
+                        <th style={{ textAlign: 'right' }}>Per Month Rate (₹)</th>
+                        <th style={{ textAlign: 'right', minWidth: 100 }}>Actions</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedMaterials.map((material) => (
+                        <tr
+                          key={material.id}
+                          className="ps-table-row"
+                          id={`material-row-${material.id}`}
+                        >
+                          <td>
+                            <div className="ps-name-cell">
+                              <span className="ps-party-name" style={{ fontSize: '0.88rem', fontWeight: 600 }}>
+                                {material.material_name}
+                              </span>
+                            </div>
+                          </td>
 
-                      {/* Per Day Rate (₹) */}
-                      <td style={{ textAlign: 'right' }}>
-                        <span className="ps-balance-text">
-                          {formatCurrency(material.per_day_rate)}
-                        </span>
-                      </td>
+                          <td style={{ textAlign: 'right' }}>
+                            <span className="ps-balance-text">
+                              {formatCurrency(material.per_day_rate)}
+                            </span>
+                          </td>
 
-                      {/* Per Month Rate (₹) */}
-                      <td style={{ textAlign: 'right' }}>
-                        <span className="ps-balance-text">
-                          {formatCurrency(material.per_month_rate)}
-                        </span>
-                      </td>
+                          <td style={{ textAlign: 'right' }}>
+                            <span className="ps-balance-text">
+                              {formatCurrency(material.per_month_rate)}
+                            </span>
+                          </td>
 
-                      {/* Actions: Edit & Delete */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                          {/* Edit Icon */}
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title={`Edit ${material.material_name}`}
+                                  onClick={() => handleOpenEdit(material)}
+                                  id={`edit-material-${material.id}`}
+                                  aria-label={`Edit ${material.material_name}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete ${material.material_name}`}
+                                  onClick={() => handleOpenDelete(material)}
+                                  id={`delete-material-${material.id}`}
+                                  aria-label={`Delete ${material.material_name}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M3 6h18" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List */}
+              <div className="saas-mobile-cards-list">
+                {paginatedMaterials.map((material) => (
+                  <div key={`mobile-material-${material.id}`} className="saas-mobile-card">
+                    <div className="saas-mobile-card-top">
+                      <span className="saas-mobile-id-badge">{material.material_name}</span>
+
+                      <div className="saas-mobile-card-actions">
+                        {canEdit && (
                           <button
                             type="button"
                             className="um-action-btn edit-btn"
                             title={`Edit ${material.material_name}`}
                             onClick={() => handleOpenEdit(material)}
-                            id={`edit-material-${material.id}`}
-                            aria-label={`Edit ${material.material_name}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                             </svg>
                           </button>
-
-                          {/* Delete Icon */}
+                        )}
+                        {canDelete && (
                           <button
                             type="button"
                             className="um-action-btn delete-btn"
                             title={`Delete ${material.material_name}`}
                             onClick={() => handleOpenDelete(material)}
-                            id={`delete-material-${material.id}`}
-                            aria-label={`Delete ${material.material_name}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M3 6h18" />
                               <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                             </svg>
                           </button>
-                        </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                        )}
+                      </div>
+                    </div>
 
-          {/* Table Footer */}
-          {!loading && filteredMaterials.length > 0 && (
-            <div className="um-table-footer">
-              <div>
-                Showing <strong>{filteredMaterials.length}</strong> of <strong>{materials.length}</strong> materials
+                    <div className="saas-mobile-card-footer">
+                      <span style={{ fontSize: '0.8rem', color: '#475569' }}>
+                        Per Day: <strong>{formatCurrency(material.per_day_rate)}</strong>
+                      </span>
+                      <span className="saas-mobile-amount">
+                        {formatCurrency(material.per_month_rate)} / mo
+                      </span>
+                    </div>
+                  </div>
+                ))}
               </div>
-            </div>
+
+              <TablePaginationBar
+                totalItems={filteredMaterials.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel="materials"
+              />
+            </>
           )}
         </div>
       </section>

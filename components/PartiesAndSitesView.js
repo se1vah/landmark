@@ -11,14 +11,20 @@ import {
   getGstinCodeByState,
   validateGstinStateCode,
 } from '@/lib/gstinStateCodes';
+import { formatFullAddress } from '@/lib/address';
+import { usePermissions } from '@/components/PermissionContext';
+import TablePaginationBar from '@/components/TablePaginationBar';
 
 export default function PartiesAndSitesView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: PARTIES
   // ==========================================
   const [parties, setParties] = useState([]);
   const [partiesLoading, setPartiesLoading] = useState(true);
   const [partiesSearch, setPartiesSearch] = useState('');
+  const [partiesPage, setPartiesPage] = useState(1);
+  const [partiesPageSize, setPartiesPageSize] = useState(25);
   const [selectedParty, setSelectedParty] = useState(null);
 
   // ==========================================
@@ -27,6 +33,8 @@ export default function PartiesAndSitesView() {
   const [sites, setSites] = useState([]);
   const [sitesLoading, setSitesLoading] = useState(false);
   const [sitesSearch, setSitesSearch] = useState('');
+  const [sitesPage, setSitesPage] = useState(1);
+  const [sitesPageSize, setSitesPageSize] = useState(25);
 
   // ==========================================
   // STATE: NOTIFICATIONS / TOAST
@@ -81,7 +89,6 @@ export default function PartiesAndSitesView() {
     place: '',
     state: 'Tamil Nadu',
     pincode: '',
-    bill_type: 'Per Piece Only',
     opening_balance: '0.00',
     tax_type: 'none', // 'none' | 'sgst_cgst' | 'igst'
     gst_rate: '',
@@ -380,6 +387,8 @@ export default function PartiesAndSitesView() {
     return parties.filter((p) => {
       const name = (p.party_name || '').toLowerCase();
       const mobile = (p.mobile || '').toLowerCase();
+      const addr1 = (p.address_line1 || '').toLowerCase();
+      const addr2 = (p.address_line2 || '').toLowerCase();
       const place = (p.place || '').toLowerCase();
       const state = (p.state || '').toLowerCase();
       const gst = (p.gst_number || '').toLowerCase();
@@ -388,6 +397,8 @@ export default function PartiesAndSitesView() {
       return (
         name.includes(q) ||
         mobile.includes(q) ||
+        addr1.includes(q) ||
+        addr2.includes(q) ||
         place.includes(q) ||
         state.includes(q) ||
         gst.includes(q) ||
@@ -396,6 +407,75 @@ export default function PartiesAndSitesView() {
       );
     });
   }, [parties, partiesSearch]);
+
+  useEffect(() => {
+    setPartiesPage(1);
+  }, [partiesSearch, partiesPageSize]);
+
+  const partiesTotalPages = Math.max(1, Math.ceil(filteredParties.length / partiesPageSize));
+  const safePartiesPage = Math.min(partiesPage, partiesTotalPages);
+  const paginatedParties = useMemo(() => {
+    const start = (safePartiesPage - 1) * partiesPageSize;
+    return filteredParties.slice(start, start + partiesPageSize);
+  }, [filteredParties, safePartiesPage, partiesPageSize]);
+
+  // Keyboard navigation (Up/Down Arrow) for selected row in Parties table
+  useEffect(() => {
+    const handleKeyDown = (e) => {
+      if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+      if (!selectedParty?.id || filteredParties.length === 0) return;
+
+      const isAnyModalOpen =
+        isCreatePartyOpen ||
+        isEditPartyOpen ||
+        isDeletePartyOpen ||
+        isViewPartyOpen ||
+        isCreateSiteOpen ||
+        isEditSiteOpen ||
+        isDeleteSiteOpen ||
+        isViewSiteOpen;
+      if (isAnyModalOpen) return;
+
+      const activeEl = document.activeElement;
+      const tag = activeEl?.tagName?.toUpperCase();
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || activeEl?.isContentEditable) {
+        return;
+      }
+
+      const currentIndex = filteredParties.findIndex((p) => p.id === selectedParty.id);
+      if (currentIndex === -1) return;
+
+      const nextIndex =
+        e.key === 'ArrowDown'
+          ? Math.min(filteredParties.length - 1, currentIndex + 1)
+          : Math.max(0, currentIndex - 1);
+
+      e.preventDefault();
+      if (nextIndex === currentIndex) return;
+
+      const nextParty = filteredParties[nextIndex];
+      setSelectedParty(nextParty);
+
+      const nextRowEl = document.getElementById(`party-row-${nextParty.id}`);
+      if (nextRowEl && typeof nextRowEl.scrollIntoView === 'function') {
+        nextRowEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [
+    selectedParty?.id,
+    filteredParties,
+    isCreatePartyOpen,
+    isEditPartyOpen,
+    isDeletePartyOpen,
+    isViewPartyOpen,
+    isCreateSiteOpen,
+    isEditSiteOpen,
+    isDeleteSiteOpen,
+    isViewSiteOpen,
+  ]);
 
   const filteredSites = useMemo(() => {
     if (!sitesSearch.trim()) return sites;
@@ -406,7 +486,6 @@ export default function PartiesAndSitesView() {
       const place = (s.place || '').toLowerCase();
       const state = (s.state || '').toLowerCase();
       const pincode = (s.pincode || '').toLowerCase();
-      const bill = (s.bill_type || '').toLowerCase();
       const gstin = (s.ship_to_gstin || '').toLowerCase();
       const notes = (s.notes || '').toLowerCase();
       return (
@@ -415,12 +494,22 @@ export default function PartiesAndSitesView() {
         place.includes(q) ||
         state.includes(q) ||
         pincode.includes(q) ||
-        bill.includes(q) ||
         gstin.includes(q) ||
         notes.includes(q)
       );
     });
   }, [sites, sitesSearch]);
+
+  useEffect(() => {
+    setSitesPage(1);
+  }, [sitesSearch, sitesPageSize, selectedParty?.id]);
+
+  const sitesTotalPages = Math.max(1, Math.ceil(filteredSites.length / sitesPageSize));
+  const safeSitesPage = Math.min(sitesPage, sitesTotalPages);
+  const paginatedSites = useMemo(() => {
+    const start = (safeSitesPage - 1) * sitesPageSize;
+    return filteredSites.slice(start, start + sitesPageSize);
+  }, [filteredSites, safeSitesPage, sitesPageSize]);
 
   // ==========================================
   // PARTY VALIDATION
@@ -525,6 +614,7 @@ export default function PartiesAndSitesView() {
   // PARTY ACTIONS: CREATE
   // ==========================================
   const handleOpenCreateParty = () => {
+    if (!canCreate) return;
     const defaultState = resolveIndianState(companyState);
     setPartyForm({
       ...initialPartyForm,
@@ -581,6 +671,7 @@ export default function PartiesAndSitesView() {
   // PARTY ACTIONS: EDIT
   // ==========================================
   const handleOpenEditParty = (party) => {
+    if (!canEdit) return;
     setActiveParty(party);
     setPartyForm({
       party_name: party.party_name || '',
@@ -643,6 +734,7 @@ export default function PartiesAndSitesView() {
   // PARTY ACTIONS: DELETE
   // ==========================================
   const handleOpenDeleteParty = (party) => {
+    if (!canDelete) return;
     setActiveParty(party);
     setIsDeletePartyOpen(true);
   };
@@ -693,6 +785,7 @@ export default function PartiesAndSitesView() {
   // SITE ACTIONS: CREATE
   // ==========================================
   const handleOpenCreateSite = () => {
+    if (!canCreate) return;
     if (!selectedParty) {
       showToast('Please select a party first before creating a site.', 'error');
       return;
@@ -761,6 +854,7 @@ export default function PartiesAndSitesView() {
   // SITE ACTIONS: EDIT
   // ==========================================
   const handleOpenEditSite = (site) => {
+    if (!canEdit) return;
     setActiveSite(site);
 
     let taxType = 'none';
@@ -773,7 +867,6 @@ export default function PartiesAndSitesView() {
       place: site.place || '',
       state: resolveIndianState(site.state || effectiveCompanyState),
       pincode: site.pincode || '',
-      bill_type: site.bill_type || 'Per Piece Only',
       opening_balance: site.opening_balance !== null ? String(site.opening_balance) : '0.00',
       tax_type: taxType,
       gst_rate: site.gst_rate !== null && site.gst_rate !== undefined ? String(site.gst_rate) : '',
@@ -831,6 +924,7 @@ export default function PartiesAndSitesView() {
   // SITE ACTIONS: DELETE
   // ==========================================
   const handleOpenDeleteSite = (site) => {
+    if (!canDelete) return;
     setActiveSite(site);
     setIsDeleteSiteOpen(true);
   };
@@ -905,27 +999,47 @@ export default function PartiesAndSitesView() {
 
       {/* 1. PARTIES SECTION */}
       <section className="ps-table-section" aria-labelledby="parties-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                <circle cx="9" cy="7" r="4" />
-                <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 8 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
+                    <circle cx="9" cy="7" r="4" />
+                    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
+                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
+                  </svg>
+                </div>
+                <h2 id="parties-heading" className="ps-section-title">
+                  <span>Parties</span>
+                  <span className="saas-count-pill">{parties.length}</span>
+                </h2>
+              </div>
+
+              <p className="ps-instruction-text">
+                Select a party row below to view and manage its corresponding sites.
+              </p>
             </div>
-            <h2 id="parties-heading" className="ps-section-title">
-              Parties ({parties.length})
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreateParty}
+                id="create-party-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Party</span>
+              </button>
+            )}
           </div>
 
-          <p className="ps-instruction-text">
-            Select a party row below to view and manage its corresponding sites.
-          </p>
-
-          {/* Search + Create Party Button in the same horizontal row */}
-          <div className="ps-toolbar-row">
+          {/* Search + Reset */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -960,20 +1074,21 @@ export default function PartiesAndSitesView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreateParty}
-              id="create-party-btn"
+              className="saas-reset-btn"
+              onClick={() => setPartiesSearch('')}
+              disabled={!partiesSearch}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Party</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
-        {/* Parties Table Card with fixed height ~50% page height & internal vertical scroll */}
+        {/* Parties Table Card */}
         <div className="ps-fixed-table-card">
           {partiesLoading ? (
             <div className="um-loading-state">
@@ -996,7 +1111,7 @@ export default function PartiesAndSitesView() {
                   ? `No party records matching "${partiesSearch}". Try a different keyword.`
                   : 'Start by creating your first client party using the "Create Party" button above.'}
               </p>
-              {!partiesSearch && (
+              {!partiesSearch && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreateParty}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -1007,185 +1122,284 @@ export default function PartiesAndSitesView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="parties-data-table">
-                <thead>
-                  <tr>
-                    <th style={{ width: 44, textAlign: 'center' }}>Select</th>
-                    <th>Party Name</th>
-                    <th>Mobile</th>
-                    <th>Place &amp; State</th>
-                    <th>GST / PAN</th>
-                    <th>Sites</th>
-                    <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredParties.map((party) => {
-                    const isSelected = selectedParty?.id === party.id;
-                    return (
-                      <tr
-                        key={party.id}
-                        className={`ps-table-row ${isSelected ? 'ps-row-selected' : ''}`}
-                        onClick={() => setSelectedParty(party)}
-                        style={{ cursor: 'pointer' }}
-                        id={`party-row-${party.id}`}
-                      >
-                        {/* Radio Selection Column */}
-                        <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="parties-data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ width: 44, textAlign: 'center' }}>Select</th>
+                        <th>Party Name</th>
+                        <th>Mobile</th>
+                        <th style={{ minWidth: 180 }}>Address</th>
+                        <th>GST / PAN</th>
+                        <th>Sites</th>
+                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedParties.map((party) => {
+                        const isSelected = selectedParty?.id === party.id;
+                        return (
+                          <tr
+                            key={party.id}
+                            className={`ps-table-row ${isSelected ? 'ps-row-selected' : ''}`}
+                            onClick={() => setSelectedParty(party)}
+                            style={{ cursor: 'pointer' }}
+                            id={`party-row-${party.id}`}
+                            aria-selected={isSelected}
+                          >
+                            <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                className={`ps-select-btn ${isSelected ? 'active' : ''}`}
+                                onClick={() => setSelectedParty(party)}
+                                title={isSelected ? 'Selected Party' : 'Click to select this party and view its sites'}
+                                aria-label={`Select party ${party.party_name}`}
+                              >
+                                <span className="ps-select-dot" />
+                              </button>
+                            </td>
+
+                            <td>
+                              <div className="ps-name-cell">
+                                <span className="ps-party-name">{party.party_name}</span>
+                                <div className="ps-badge-group">
+                                  <span
+                                    className={`ps-tag ${party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'
+                                      }`}
+                                  >
+                                    {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
+                                  </span>
+                                  {isSelected && <span className="ps-active-chip">Active Party</span>}
+                                </div>
+                              </div>
+                            </td>
+
+                            <td>
+                              <span className="ps-info-text">
+                                {party.mobile ? (
+                                  <span className="um-contact-cell">
+                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="um-cell-icon">
+                                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                                    </svg>
+                                    {party.mobile}
+                                  </span>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </span>
+                            </td>
+
+                            <td>
+                              {(() => {
+                                const formattedAddress = formatFullAddress(party);
+                                return formattedAddress ? (
+                                  <div className="ps-address-cell" title={formattedAddress}>
+                                    {formattedAddress}
+                                  </div>
+                                ) : (
+                                  <span className="text-muted">—</span>
+                                );
+                              })()}
+                            </td>
+
+                            <td>
+                              <div className="ps-tax-cell">
+                                {party.gst_number ? (
+                                  <span className="ps-gst-code" title="GST Number">
+                                    <strong>GST:</strong> {party.gst_number}
+                                  </span>
+                                ) : null}
+                                {party.pan_number ? (
+                                  <span className="ps-pan-code" title="PAN Number">
+                                    <strong>PAN:</strong> {party.pan_number}
+                                  </span>
+                                ) : null}
+                                {!party.gst_number && !party.pan_number && (
+                                  <span className="text-muted">—</span>
+                                )}
+                              </div>
+                            </td>
+
+                            <td>
+                              <span
+                                className="ps-sites-badge"
+                                title={`This party has ${party.sites_count || 0} associated site(s)`}
+                              >
+                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                                  <polyline points="9 22 9 12 15 12 15 22" />
+                                </svg>
+                                <span>{party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}</span>
+                              </span>
+                            </td>
+
+                            <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
+                              <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                                <button
+                                  type="button"
+                                  className="um-action-btn view-btn"
+                                  title={`View ${party.party_name}`}
+                                  onClick={() => handleOpenViewParty(party)}
+                                  id={`view-party-${party.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                    <circle cx="12" cy="12" r="3" />
+                                  </svg>
+                                </button>
+
+                                {canEdit && (
+                                  <button
+                                    type="button"
+                                    className="um-action-btn edit-btn"
+                                    title={`Edit ${party.party_name}`}
+                                    onClick={() => handleOpenEditParty(party)}
+                                    id={`edit-party-${party.id}`}
+                                  >
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                    </svg>
+                                  </button>
+                                )}
+
+                                {canDelete && (
+                                  <button
+                                    type="button"
+                                    className="um-action-btn delete-btn"
+                                    title={`Delete ${party.party_name}`}
+                                    onClick={() => handleOpenDeleteParty(party)}
+                                    id={`delete-party-${party.id}`}
+                                  >
+                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                      <path d="M3 6h18" />
+                                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    </svg>
+                                  </button>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List for Parties */}
+              <div className="saas-mobile-cards-list">
+                {paginatedParties.map((party) => {
+                  const isSelected = selectedParty?.id === party.id;
+                  const formattedAddress = formatFullAddress(party);
+                  return (
+                    <div
+                      key={`mobile-party-${party.id}`}
+                      className="saas-mobile-card"
+                      onClick={() => setSelectedParty(party)}
+                      style={{
+                        cursor: 'pointer',
+                        borderColor: isSelected ? '#2563eb' : undefined,
+                        background: isSelected ? '#f8fbff' : '#ffffff',
+                      }}
+                    >
+                      <div className="saas-mobile-card-top">
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                          <span className="saas-mobile-id-badge">
+                            {party.party_name}
+                          </span>
+                          <span
+                            className={`ps-tag ${party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'}`}
+                          >
+                            {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
+                          </span>
+                          {isSelected && <span className="ps-active-chip">Active</span>}
+                        </div>
+
+                        <div className="saas-mobile-card-actions" onClick={(e) => e.stopPropagation()}>
                           <button
                             type="button"
-                            className={`ps-select-btn ${isSelected ? 'active' : ''}`}
-                            onClick={() => setSelectedParty(party)}
-                            title={isSelected ? 'Selected Party' : 'Click to select this party and view its sites'}
-                            aria-label={`Select party ${party.party_name}`}
+                            className="um-action-btn view-btn"
+                            title={`View ${party.party_name}`}
+                            onClick={() => handleOpenViewParty(party)}
                           >
-                            <span className="ps-select-dot" />
-                          </button>
-                        </td>
-
-                        {/* Party Name & Status */}
-                        <td>
-                          <div className="ps-name-cell">
-                            <span className="ps-party-name">{party.party_name}</span>
-                            <div className="ps-badge-group">
-                              <span
-                                className={`ps-tag ${party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'
-                                  }`}
-                              >
-                                {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
-                              </span>
-                              {isSelected && <span className="ps-active-chip">Active Party</span>}
-                            </div>
-                          </div>
-                        </td>
-
-                        {/* Mobile */}
-                        <td>
-                          <span className="ps-info-text">
-                            {party.mobile ? (
-                              <span className="um-contact-cell">
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="um-cell-icon">
-                                  <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                                </svg>
-                                {party.mobile}
-                              </span>
-                            ) : (
-                              <span className="text-muted">—</span>
-                            )}
-                          </span>
-                        </td>
-
-                        {/* Place & State */}
-                        <td>
-                          <div className="ps-location-cell">
-                            <span className="ps-place-text">
-                              {party.place || '—'}
-                              {party.pincode ? ` - ${party.pincode}` : ''}
-                            </span>
-                            <span className="ps-state-text">{party.state || ''}</span>
-                          </div>
-                        </td>
-
-                        {/* GST / PAN */}
-                        <td>
-                          <div className="ps-tax-cell">
-                            {party.gst_number ? (
-                              <span className="ps-gst-code" title="GST Number">
-                                <strong>GST:</strong> {party.gst_number}
-                              </span>
-                            ) : null}
-                            {party.pan_number ? (
-                              <span className="ps-pan-code" title="PAN Number">
-                                <strong>PAN:</strong> {party.pan_number}
-                              </span>
-                            ) : null}
-                            {!party.gst_number && !party.pan_number && (
-                              <span className="text-muted">—</span>
-                            )}
-                          </div>
-                        </td>
-
-                        {/* Sites Count */}
-                        <td>
-                          <span
-                            className="ps-sites-badge"
-                            title={`This party has ${party.sites_count || 0} associated site(s)`}
-                          >
-                            <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                              <polyline points="9 22 9 12 15 12 15 22" />
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                              <circle cx="12" cy="12" r="3" />
                             </svg>
-                            <span>{party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}</span>
-                          </span>
-                        </td>
-
-                        {/* Actions */}
-                        <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
-                          <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                            {/* View Icon */}
-                            <button
-                              type="button"
-                              className="um-action-btn view-btn"
-                              title={`View ${party.party_name}`}
-                              onClick={() => handleOpenViewParty(party)}
-                              id={`view-party-${party.id}`}
-                            >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                                <circle cx="12" cy="12" r="3" />
-                              </svg>
-                            </button>
-
-                            {/* Edit Icon */}
+                          </button>
+                          {canEdit && (
                             <button
                               type="button"
                               className="um-action-btn edit-btn"
                               title={`Edit ${party.party_name}`}
                               onClick={() => handleOpenEditParty(party)}
-                              id={`edit-party-${party.id}`}
                             >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                               </svg>
                             </button>
-
-                            {/* Delete Icon */}
+                          )}
+                          {canDelete && (
                             <button
                               type="button"
                               className="um-action-btn delete-btn"
                               title={`Delete ${party.party_name}`}
                               onClick={() => handleOpenDeleteParty(party)}
-                              id={`delete-party-${party.id}`}
                             >
-                              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M3 6h18" />
                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                               </svg>
                             </button>
-                          </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
+                          )}
+                        </div>
+                      </div>
 
-          {/* Table Footer */}
-          {!partiesLoading && filteredParties.length > 0 && (
-            <div className="um-table-footer">
-              <div>
-                Showing <strong>{filteredParties.length}</strong> of <strong>{parties.length}</strong> parties
-                {selectedParty && (
-                  <span style={{ marginLeft: 12, color: 'var(--primary-700)', fontWeight: 600 }}>
-                    • Currently viewing sites for: <u>{selectedParty.party_name}</u>
-                  </span>
-                )}
+                      <div className="saas-mobile-card-lines">
+                        {party.mobile && (
+                          <div className="saas-mobile-card-line">
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
+                            </svg>
+                            <span>{party.mobile}</span>
+                          </div>
+                        )}
+                        {formattedAddress && (
+                          <div className="saas-mobile-card-line">
+                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                              <circle cx="12" cy="10" r="3" />
+                            </svg>
+                            <span>{formattedAddress}</span>
+                          </div>
+                        )}
+                        <div className="saas-mobile-card-footer">
+                          <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
+                            {party.gst_number ? `GST: ${party.gst_number}` : party.pan_number ? `PAN: ${party.pan_number}` : 'Tap card to view sites'}
+                          </span>
+                          <span className="saas-inline-pill">
+                            {party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}
+                          </span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+
+              <TablePaginationBar
+                totalItems={filteredParties.length}
+                currentPage={safePartiesPage}
+                pageSize={partiesPageSize}
+                onPageChange={setPartiesPage}
+                onPageSizeChange={setPartiesPageSize}
+                itemLabel="parties"
+              />
+            </>
           )}
         </div>
       </section>
@@ -1194,25 +1408,52 @@ export default function PartiesAndSitesView() {
       {/* 2. SITES SECTION                                                          */}
       {/* ========================================================================= */}
       <section className="ps-table-section ps-sites-section" aria-labelledby="sites-heading">
-        <div className="ps-section-top-block">
-          <div className="ps-title-row">
-            <div className="ps-icon-badge badge-sites">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                <polyline points="9 22 9 12 15 12 15 22" />
-              </svg>
+        <div className="ps-section-top-block" style={{ gap: 8 }}>
+          <div className="saas-page-header">
+            <div className="saas-page-header-left">
+              <div className="ps-title-row">
+                <div className="ps-icon-badge badge-sites">
+                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                    <polyline points="9 22 9 12 15 12 15 22" />
+                  </svg>
+                </div>
+                <h2 id="sites-heading" className="ps-section-title">
+                  {selectedParty ? (
+                    <>
+                      <span>Sites For: {selectedParty.party_name}</span>
+                      <span className="saas-count-pill">{sites.length}</span>
+                    </>
+                  ) : (
+                    <>
+                      <span>Sites</span>
+                      <span className="saas-count-pill">0</span>
+                    </>
+                  )}
+                </h2>
+              </div>
             </div>
-            <h2 id="sites-heading" className="ps-section-title">
-              {selectedParty ? (
-                <>Sites For: {selectedParty.party_name} ({sites.length})</>
-              ) : (
-                <>Sites (0)</>
-              )}
-            </h2>
+
+            {canCreate && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenCreateSite}
+                disabled={!selectedParty}
+                title={selectedParty ? `Create new site for ${selectedParty.party_name}` : 'Select a party first'}
+                id="create-site-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Create Site</span>
+              </button>
+            )}
           </div>
 
-          {/* Search + Create Site Button in the same horizontal row */}
-          <div className="ps-toolbar-row">
+          {/* Search + Reset */}
+          <div className="ps-toolbar-row saas-toolbar-card">
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -1248,22 +1489,21 @@ export default function PartiesAndSitesView() {
 
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenCreateSite}
-              disabled={!selectedParty}
-              title={selectedParty ? `Create new site for ${selectedParty.party_name}` : 'Select a party first'}
-              id="create-site-btn"
+              className="saas-reset-btn"
+              onClick={() => setSitesSearch('')}
+              disabled={!sitesSearch}
+              title="Reset search"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
               </svg>
-              <span>Create Site</span>
+              <span>Reset</span>
             </button>
           </div>
         </div>
 
-        {/* Sites Table Card with fixed height ~50% page height & internal vertical scroll */}
+        {/* Sites Table Card */}
         <div className="ps-fixed-table-card">
           {!selectedParty ? (
             <div className="um-empty-state">
@@ -1300,7 +1540,7 @@ export default function PartiesAndSitesView() {
                   ? `No site records matching "${sitesSearch}".`
                   : `Add the first site address or centering location for "${selectedParty.party_name}".`}
               </p>
-              {!sitesSearch && (
+              {!sitesSearch && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreateSite}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -1311,135 +1551,197 @@ export default function PartiesAndSitesView() {
               )}
             </div>
           ) : (
-            <div className="ps-table-scroll-container">
-              <table className="um-table" id="sites-data-table">
-                <thead>
-                  <tr>
-                    <th>Site Address</th>
-                    <th>Place &amp; State</th>
-                    <th>Bill Type</th>
-                    <th>Opening Balance</th>
-                    <th>Tax Config</th>
-                    <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {filteredSites.map((site) => (
-                    <tr key={site.id} id={`site-row-${site.id}`}>
-                      {/* Address */}
-                      <td>
-                        <div className="ps-name-cell">
-                          <span className="ps-party-name">{site.site_address1}</span>
-                          {site.site_address_line2 && (
-                            <span className="ps-address-sub">{site.site_address_line2}</span>
+            <>
+              <div className="saas-desktop-table-wrap">
+                <div className="ps-table-scroll-container">
+                  <table className="um-table" id="sites-data-table">
+                    <thead>
+                      <tr>
+                        <th style={{ minWidth: 180 }}>Site Address</th>
+                        <th>Opening Balance</th>
+                        <th>Tax Config</th>
+                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {paginatedSites.map((site) => (
+                        <tr key={site.id} id={`site-row-${site.id}`}>
+                          <td>
+                            {(() => {
+                              const formattedAddress = formatFullAddress(site);
+                              return formattedAddress ? (
+                                <div className="ps-address-cell" title={formattedAddress}>
+                                  {formattedAddress}
+                                </div>
+                              ) : (
+                                <span className="text-muted">—</span>
+                              );
+                            })()}
+                          </td>
+
+                          <td>
+                            <span className="ps-balance-text">
+                              {formatCurrency(site.opening_balance)}
+                            </span>
+                          </td>
+
+                          <td>
+                            {site.SGST_CGST ? (
+                              <span className="ps-tax-pill pill-sgst">
+                                SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
+                              </span>
+                            ) : site.IGST ? (
+                              <span className="ps-tax-pill pill-igst">
+                                IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
+                              </span>
+                            ) : (
+                              <span className="ps-tax-pill pill-exempt">Exempt</span>
+                            )}
+                          </td>
+
+                          <td style={{ textAlign: 'right' }}>
+                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                              <button
+                                type="button"
+                                className="um-action-btn view-btn"
+                                title={`View site ${site.site_address1}`}
+                                onClick={() => handleOpenViewSite(site)}
+                                id={`view-site-${site.id}`}
+                              >
+                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                                  <circle cx="12" cy="12" r="3" />
+                                </svg>
+                              </button>
+
+                              {canEdit && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn edit-btn"
+                                  title={`Edit site ${site.site_address1}`}
+                                  onClick={() => handleOpenEditSite(site)}
+                                  id={`edit-site-${site.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                    <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                  </svg>
+                                </button>
+                              )}
+
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete site ${site.site_address1}`}
+                                  onClick={() => handleOpenDeleteSite(site)}
+                                  id={`delete-site-${site.id}`}
+                                >
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M3 6h18" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                  </svg>
+                                </button>
+                              )}
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Mobile Card List for Sites */}
+              <div className="saas-mobile-cards-list">
+                {paginatedSites.map((site) => {
+                  const formattedAddress = formatFullAddress(site);
+                  return (
+                    <div key={`mobile-site-${site.id}`} className="saas-mobile-card">
+                      <div className="saas-mobile-card-top">
+                        <div>
+                          {site.SGST_CGST ? (
+                            <span className="ps-tax-pill pill-sgst">
+                              SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
+                            </span>
+                          ) : site.IGST ? (
+                            <span className="ps-tax-pill pill-igst">
+                              IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
+                            </span>
+                          ) : (
+                            <span className="ps-tax-pill pill-exempt">Exempt</span>
                           )}
                         </div>
-                      </td>
 
-                      {/* Place & State */}
-                      <td>
-                        <div className="ps-location-cell">
-                          <span className="ps-place-text">
-                            {site.place || '—'}
-                            {site.pincode ? ` - ${site.pincode}` : ''}
-                          </span>
-                          <span className="ps-state-text">{site.state || ''}</span>
-                        </div>
-                      </td>
-
-                      {/* Bill Type */}
-                      <td>
-                        <span
-                          className={`ps-badge ${site.bill_type === 'Per Month Only' ? 'badge-per-month' : 'badge-per-piece'
-                            }`}
-                        >
-                          {site.bill_type}
-                        </span>
-                      </td>
-
-                      {/* Opening Balance */}
-                      <td>
-                        <span className="ps-balance-text">
-                          {formatCurrency(site.opening_balance)}
-                        </span>
-                      </td>
-
-                      {/* Tax Details */}
-                      <td>
-                        {site.SGST_CGST ? (
-                          <span className="ps-tax-pill pill-sgst">
-                            SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
-                          </span>
-                        ) : site.IGST ? (
-                          <span className="ps-tax-pill pill-igst">
-                            IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
-                          </span>
-                        ) : (
-                          <span className="ps-tax-pill pill-exempt">Exempt</span>
-                        )}
-                      </td>
-
-                      {/* Actions */}
-                      <td style={{ textAlign: 'right' }}>
-                        <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                          {/* View Icon */}
+                        <div className="saas-mobile-card-actions">
                           <button
                             type="button"
                             className="um-action-btn view-btn"
                             title={`View site ${site.site_address1}`}
                             onClick={() => handleOpenViewSite(site)}
-                            id={`view-site-${site.id}`}
                           >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                               <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                               <circle cx="12" cy="12" r="3" />
                             </svg>
                           </button>
-
-                          {/* Edit Icon */}
-                          <button
-                            type="button"
-                            className="um-action-btn edit-btn"
-                            title={`Edit site ${site.site_address1}`}
-                            onClick={() => handleOpenEditSite(site)}
-                            id={`edit-site-${site.id}`}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                            </svg>
-                          </button>
-
-                          {/* Delete Icon */}
-                          <button
-                            type="button"
-                            className="um-action-btn delete-btn"
-                            title={`Delete site ${site.site_address1}`}
-                            onClick={() => handleOpenDeleteSite(site)}
-                            id={`delete-site-${site.id}`}
-                          >
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                              <path d="M3 6h18" />
-                              <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                            </svg>
-                          </button>
+                          {canEdit && (
+                            <button
+                              type="button"
+                              className="um-action-btn edit-btn"
+                              title={`Edit site ${site.site_address1}`}
+                              onClick={() => handleOpenEditSite(site)}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                              </svg>
+                            </button>
+                          )}
+                          {canDelete && (
+                            <button
+                              type="button"
+                              className="um-action-btn delete-btn"
+                              title={`Delete site ${site.site_address1}`}
+                              onClick={() => handleOpenDeleteSite(site)}
+                            >
+                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                                <path d="M3 6h18" />
+                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                              </svg>
+                            </button>
+                          )}
                         </div>
-                      </td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          )}
+                      </div>
 
-          {/* Sites Table Footer */}
-          {!sitesLoading && selectedParty && filteredSites.length > 0 && (
-            <div className="um-table-footer">
-              <div>
-                Showing <strong>{filteredSites.length}</strong> of <strong>{sites.length}</strong> sites for{' '}
-                <strong>{selectedParty.party_name}</strong>
+                      <div className="saas-mobile-card-lines">
+                        <div className="saas-mobile-card-line">
+                          <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                            <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
+                            <circle cx="12" cy="10" r="3" />
+                          </svg>
+                          <span style={{ fontWeight: 600, color: '#0f172a' }}>{formattedAddress || '—'}</span>
+                        </div>
+
+                        <div className="saas-mobile-card-footer">
+                          <span style={{ fontSize: '0.76rem', color: '#64748b' }}>Opening Balance</span>
+                          <span className="saas-mobile-amount">{formatCurrency(site.opening_balance)}</span>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
-            </div>
+
+              <TablePaginationBar
+                totalItems={filteredSites.length}
+                currentPage={safeSitesPage}
+                pageSize={sitesPageSize}
+                onPageChange={setSitesPage}
+                onPageSizeChange={setSitesPageSize}
+                itemLabel="sites"
+              />
+            </>
           )}
         </div>
       </section>
@@ -2155,11 +2457,6 @@ export default function PartiesAndSitesView() {
                     <strong>{activeParty.sites_count || 0}</strong> site(s)
                   </span>
                 </div>
-
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Created At</span>
-                  <span className="ps-view-val">{formatDate(activeParty.created_at)}</span>
-                </div>
               </div>
             </div>
 
@@ -2329,40 +2626,23 @@ export default function PartiesAndSitesView() {
                   </div>
                 </div>
 
-                {/* Bill Type, Opening Balance */}
-                <div className="um-form-grid-2">
-                  <div className="um-form-group">
-                    <label className="um-form-label" htmlFor="create-site-bill-type">
-                      Bill Type <span className="um-required">*</span>
-                    </label>
-                    <select
-                      id="create-site-bill-type"
-                      className="um-form-select"
-                      value={siteForm.bill_type}
-                      onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                    >
-                      <option value="Per Piece Only">Per Piece Only</option>
-                      <option value="Per Month Only">Per Month Only</option>
-                    </select>
-                  </div>
-
-                  <div className="um-form-group">
-                    <label className="um-form-label" htmlFor="create-site-balance">
-                      Opening Balance (₹)
-                    </label>
-                    <input
-                      id="create-site-balance"
-                      type="number"
-                      step="0.01"
-                      className={`um-form-input no-icon ${siteFormErrors.opening_balance ? 'input-error' : ''}`}
-                      placeholder="0.00"
-                      value={siteForm.opening_balance}
-                      onChange={(e) => setSiteForm({ ...siteForm, opening_balance: e.target.value })}
-                    />
-                    {siteFormErrors.opening_balance && (
-                      <span className="um-input-error">{siteFormErrors.opening_balance}</span>
-                    )}
-                  </div>
+                {/* Opening Balance */}
+                <div className="um-form-group">
+                  <label className="um-form-label" htmlFor="create-site-balance">
+                    Opening Balance (₹)
+                  </label>
+                  <input
+                    id="create-site-balance"
+                    type="number"
+                    step="0.01"
+                    className={`um-form-input no-icon ${siteFormErrors.opening_balance ? 'input-error' : ''}`}
+                    placeholder="0.00"
+                    value={siteForm.opening_balance}
+                    onChange={(e) => setSiteForm({ ...siteForm, opening_balance: e.target.value })}
+                  />
+                  {siteFormErrors.opening_balance && (
+                    <span className="um-input-error">{siteFormErrors.opening_balance}</span>
+                  )}
                 </div>
 
                 {/* Tax Configuration */}
@@ -2673,39 +2953,22 @@ export default function PartiesAndSitesView() {
                   </div>
                 </div>
 
-                {/* Bill Type, Opening Balance */}
-                <div className="um-form-grid-2">
-                  <div className="um-form-group">
-                    <label className="um-form-label" htmlFor="edit-site-bill-type">
-                      Bill Type <span className="um-required">*</span>
-                    </label>
-                    <select
-                      id="edit-site-bill-type"
-                      className="um-form-select"
-                      value={siteForm.bill_type}
-                      onChange={(e) => setSiteForm({ ...siteForm, bill_type: e.target.value })}
-                    >
-                      <option value="Per Piece Only">Per Piece Only</option>
-                      <option value="Per Month Only">Per Month Only</option>
-                    </select>
-                  </div>
-
-                  <div className="um-form-group">
-                    <label className="um-form-label" htmlFor="edit-site-balance">
-                      Opening Balance (₹)
-                    </label>
-                    <input
-                      id="edit-site-balance"
-                      type="number"
-                      step="0.01"
-                      className={`um-form-input no-icon ${siteFormErrors.opening_balance ? 'input-error' : ''}`}
-                      value={siteForm.opening_balance}
-                      onChange={(e) => setSiteForm({ ...siteForm, opening_balance: e.target.value })}
-                    />
-                    {siteFormErrors.opening_balance && (
-                      <span className="um-input-error">{siteFormErrors.opening_balance}</span>
-                    )}
-                  </div>
+                {/* Opening Balance */}
+                <div className="um-form-group">
+                  <label className="um-form-label" htmlFor="edit-site-balance">
+                    Opening Balance (₹)
+                  </label>
+                  <input
+                    id="edit-site-balance"
+                    type="number"
+                    step="0.01"
+                    className={`um-form-input no-icon ${siteFormErrors.opening_balance ? 'input-error' : ''}`}
+                    value={siteForm.opening_balance}
+                    onChange={(e) => setSiteForm({ ...siteForm, opening_balance: e.target.value })}
+                  />
+                  {siteFormErrors.opening_balance && (
+                    <span className="um-input-error">{siteFormErrors.opening_balance}</span>
+                  )}
                 </div>
 
                 {/* Tax Configuration */}
@@ -3013,18 +3276,6 @@ export default function PartiesAndSitesView() {
                 </div>
 
                 <div className="ps-view-item">
-                  <span className="ps-view-label">Bill Type</span>
-                  <span className="ps-view-val">
-                    <span
-                      className={`ps-badge ${activeSite.bill_type === 'Per Month Only' ? 'badge-per-month' : 'badge-per-piece'
-                        }`}
-                    >
-                      {activeSite.bill_type}
-                    </span>
-                  </span>
-                </div>
-
-                <div className="ps-view-item">
                   <span className="ps-view-label">Opening Balance</span>
                   <span className="ps-view-val" style={{ fontWeight: 700, color: 'var(--slate-900)' }}>
                     {formatCurrency(activeSite.opening_balance)}
@@ -3102,16 +3353,6 @@ export default function PartiesAndSitesView() {
                       .filter(Boolean)
                       .join(', ')}
                   </span>
-                </div>
-
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Created At</span>
-                  <span className="ps-view-val">{formatDate(activeSite.created_at)}</span>
-                </div>
-
-                <div className="ps-view-item">
-                  <span className="ps-view-label">Created By</span>
-                  <span className="ps-view-val">{activeSite.created_by || 'System'}</span>
                 </div>
               </div>
             </div>

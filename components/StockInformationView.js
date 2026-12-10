@@ -3,6 +3,9 @@
 import { useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import ToastNotification from '@/components/ToastNotification';
 import TableMaterialCombobox from '@/components/TableMaterialCombobox';
+import SiteWiseMaterialStock from '@/components/SiteWiseMaterialStock';
+import TablePaginationBar from '@/components/TablePaginationBar';
+import { usePermissions } from '@/components/PermissionContext';
 
 // Sanitizes input to allow valid decimal numbers (digits 0-9 and at most one decimal point, max 2 decimal places)
 const sanitizeDecimal = (val) => {
@@ -26,6 +29,7 @@ const sanitizeNonNegativeInt = (val) => {
 };
 
 export default function StockInformationView() {
+  const { canCreate, canEdit, canDelete } = usePermissions();
   // ==========================================
   // STATE: STOCK RECORDS & MATERIALS
   // ==========================================
@@ -37,13 +41,21 @@ export default function StockInformationView() {
   const [tableMaterials, setTableMaterials] = useState([]);
   const [materialsLoading, setMaterialsLoading] = useState(false);
 
-  // Vendors list from Vendor API (/api/parties?type=Vendor)
-  const [vendorNames, setVendorNames] = useState([]);
+  // Parties / Vendors list from Parties API (/api/parties?type=all)
+  const [allParties, setAllParties] = useState([]);
   const [vendorsLoading, setVendorsLoading] = useState(false);
 
   // Pagination state
   const [currentPage, setCurrentPage] = useState(1);
   const [pageSize, setPageSize] = useState(25);
+
+  // Tab navigation: 'purchased' | 'issued'
+  const [activeTab, setActiveTab] = useState('purchased');
+  const [issuedCount, setIssuedCount] = useState(null);
+
+  const handleTabChange = (tab) => {
+    setActiveTab(tab);
+  };
 
   // ==========================================
   // STATE: TOAST NOTIFICATIONS
@@ -66,6 +78,7 @@ export default function StockInformationView() {
   const [formErrors, setFormErrors] = useState({});
 
   const initialFormState = {
+    party_id: '',
     party_name: '',
     contact: '',
     advance_paid: '',
@@ -175,16 +188,15 @@ export default function StockInformationView() {
   const fetchVendors = useCallback(async () => {
     try {
       setVendorsLoading(true);
-      const res = await fetch('/api/parties?type=Vendor&fields=party_name');
+      const res = await fetch('/api/parties?type=all');
       const data = await res.json();
       if (data.success && Array.isArray(data.parties)) {
-        const names = data.parties
-          .map((p) => (p.party_name || '').trim())
-          .filter(Boolean);
-        const uniqueSorted = Array.from(new Set(names)).sort((a, b) =>
-          a.localeCompare(b, undefined, { sensitivity: 'base' })
-        );
-        setVendorNames(uniqueSorted);
+        const sorted = [...data.parties]
+          .filter((p) => (p.party_name || '').trim())
+          .sort((a, b) =>
+            (a.party_name || '').localeCompare(b.party_name || '', undefined, { sensitivity: 'base' })
+          );
+        setAllParties(sorted);
       }
     } catch (err) {
       console.error('Failed to fetch vendors:', err);
@@ -243,12 +255,43 @@ export default function StockInformationView() {
     return list;
   }, [tableMaterials, records]);
 
+  // Map party_id -> Party record from Parties table
+  const partiesById = useMemo(() => {
+    const map = new Map();
+    allParties.forEach((p) => {
+      if (p.id !== undefined && p.id !== null) {
+        map.set(Number(p.id), p);
+      }
+    });
+    return map;
+  }, [allParties]);
+
+  // Vendors filtered from Parties table for Add/Edit Stock combobox
+  const vendorsList = useMemo(() => {
+    return allParties.filter((p) => (p.type || '').toLowerCase() === 'vendor');
+  }, [allParties]);
+
+  // Resolves Party Name using party_id from the Parties table, falling back to record's party_name
+  const getPartyDisplayName = useCallback(
+    (rec) => {
+      if (!rec) return 'Unnamed Party';
+      if (rec.party_id !== undefined && rec.party_id !== null) {
+        const matched = partiesById.get(Number(rec.party_id));
+        if (matched && (matched.party_name || '').trim()) {
+          return matched.party_name.trim();
+        }
+      }
+      return (rec.party_name || '').trim() || 'Unnamed Party';
+    },
+    [partiesById]
+  );
+
   // Filtered stock records for search
   const filteredRecords = useMemo(() => {
     if (!search.trim()) return records;
     const q = search.toLowerCase().trim();
     return records.filter((rec) => {
-      const pName = (rec.party_name || '').toLowerCase();
+      const pName = getPartyDisplayName(rec).toLowerCase();
       const contact = (rec.contact || '').toLowerCase();
       const remarks = (rec.remarks || '').toLowerCase();
       const matMatch = (rec.materials || []).some(
@@ -292,22 +335,59 @@ export default function StockInformationView() {
   }, [displayColumnsMaterials, filteredRecords]);
 
   // Filtered vendor options for Party Name combobox
-  const filteredVendorNames = useMemo(() => {
+  const filteredVendors = useMemo(() => {
     const q = (form.party_name || '').trim().toLowerCase();
-    if (!q) return vendorNames;
-    return vendorNames.filter((name) => name.toLowerCase().includes(q));
-  }, [vendorNames, form.party_name]);
+    if (!q) return vendorsList;
+    return vendorsList.filter((v) => (v.party_name || '').toLowerCase().includes(q));
+  }, [vendorsList, form.party_name]);
+
+  // Count duplicate vendor names so combobox can display disambiguating details when needed
+  const vendorNameCounts = useMemo(() => {
+    const counts = new Map();
+    vendorsList.forEach((v) => {
+      const key = (v.party_name || '').trim().toLowerCase();
+      counts.set(key, (counts.get(key) || 0) + 1);
+    });
+    return counts;
+  }, [vendorsList]);
 
   // ==========================================
-  // HANDLERS: PARTY NAME COMBOBOX
-  // Allows selecting vendor OR keeping custom party name
+  // HANDLERS: VENDOR NAME COMBOBOX
+  // Allows selecting vendor (by party_id) OR keeping custom vendor name
+  // Automatically populates Contact / Mobile Number from the selected vendor
   // ==========================================
-  const handleSelectVendor = (vendorName) => {
-    setForm((prev) => ({ ...prev, party_name: vendorName }));
+  const handleSelectVendor = async (vendor) => {
+    const selectedId = String(vendor.id);
+    const cachedMobile = (vendor.mobile || '').trim();
+    setForm((prev) => ({
+      ...prev,
+      party_id: selectedId,
+      party_name: (vendor.party_name || '').trim(),
+      contact: cachedMobile,
+    }));
     setPartyComboboxOpen(false);
     setPartyHighlightedIndex(-1);
     if (formErrors.party_name) {
       setFormErrors((prev) => ({ ...prev, party_name: null }));
+    }
+
+    // Fetch latest vendor details to ensure mobile number matches the database record
+    if (vendor.id) {
+      try {
+        const res = await fetch(`/api/parties/${vendor.id}`);
+        const data = await res.json();
+        const vendorRecord = data.vendor || data.party;
+        if (res.ok && data.success && vendorRecord) {
+          const fetchedMobile = (vendorRecord.mobile || '').trim();
+          setForm((prev) =>
+            String(prev.party_id) === selectedId
+              ? { ...prev, contact: fetchedMobile }
+              : prev
+          );
+        }
+      } catch (err) {
+        console.error('Failed to fetch vendor mobile number:', err);
+      }
     }
   };
 
@@ -322,17 +402,17 @@ export default function StockInformationView() {
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       setPartyHighlightedIndex((prev) =>
-        prev < filteredVendorNames.length - 1 ? prev + 1 : 0
+        prev < filteredVendors.length - 1 ? prev + 1 : 0
       );
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
       setPartyHighlightedIndex((prev) =>
-        prev > 0 ? prev - 1 : filteredVendorNames.length - 1
+        prev > 0 ? prev - 1 : filteredVendors.length - 1
       );
     } else if (e.key === 'Enter') {
-      if (partyComboboxOpen && partyHighlightedIndex >= 0 && partyHighlightedIndex < filteredVendorNames.length) {
+      if (partyComboboxOpen && partyHighlightedIndex >= 0 && partyHighlightedIndex < filteredVendors.length) {
         e.preventDefault();
-        handleSelectVendor(filteredVendorNames[partyHighlightedIndex]);
+        handleSelectVendor(filteredVendors[partyHighlightedIndex]);
       } else {
         setPartyComboboxOpen(false);
       }
@@ -409,6 +489,7 @@ export default function StockInformationView() {
   // HANDLERS: OPEN ADD / EDIT STOCK MODAL & SAVE
   // ==========================================
   const handleOpenAddStock = () => {
+    if (!canCreate) return;
     fetchVendors();
     fetchMaterials();
     setEditingPurchaseId(null);
@@ -421,11 +502,14 @@ export default function StockInformationView() {
   };
 
   const handleOpenEditPurchaseEntry = (purchaseEntry) => {
+    if (!canEdit) return;
     fetchVendors();
     fetchMaterials();
     setEditingPurchaseId(purchaseEntry.id);
+    const resolvedName = getPartyDisplayName(purchaseEntry);
     setForm({
-      party_name: purchaseEntry.party_name || '',
+      party_id: purchaseEntry.party_id ? String(purchaseEntry.party_id) : '',
+      party_name: resolvedName === 'Unnamed Party' && !purchaseEntry.party_name ? '' : resolvedName,
       contact: purchaseEntry.contact || '',
       advance_paid:
         purchaseEntry.advance_paid !== undefined &&
@@ -456,8 +540,8 @@ export default function StockInformationView() {
 
     if (!form.party_name || !form.party_name.trim()) {
       errors.party_name = 'Party Name is required.';
-    } else if (form.party_name.trim().length > 255) {
-      errors.party_name = 'Party Name cannot exceed 255 characters.';
+    } else if (form.party_name.trim().length > 100) {
+      errors.party_name = 'Party Name cannot exceed 100 characters.';
     }
 
     if (form.advance_paid !== undefined && form.advance_paid !== null && String(form.advance_paid).trim() !== '') {
@@ -507,8 +591,20 @@ export default function StockInformationView() {
 
     setSubmitting(true);
     try {
+      const trimmedPartyName = form.party_name.trim();
+      let resolvedPartyId = form.party_id ? Number(form.party_id) : null;
+      if (!resolvedPartyId && trimmedPartyName) {
+        const exactMatches = vendorsList.filter(
+          (v) => (v.party_name || '').trim().toLowerCase() === trimmedPartyName.toLowerCase()
+        );
+        if (exactMatches.length === 1) {
+          resolvedPartyId = Number(exactMatches[0].id);
+        }
+      }
+
       const payload = {
-        party_name: form.party_name.trim(),
+        party_id: resolvedPartyId,
+        party_name: trimmedPartyName,
         contact: form.contact ? form.contact.trim() : null,
         advance_paid: form.advance_paid ? parseFloat(form.advance_paid) || 0 : 0,
         remarks: form.remarks ? form.remarks.trim() : null,
@@ -545,8 +641,8 @@ export default function StockInformationView() {
         'success'
       );
 
-      // Refresh aggregated Stock Information table
-      await fetchStockRecords();
+      // Refresh aggregated Stock Information table and Parties lookup
+      await Promise.all([fetchStockRecords(), fetchVendors()]);
 
       // If View Stock Details modal is open, refresh Individual Purchase Entries & Aggregated Material Quantities
       if (isEditing && isViewOpen && savedEditId) {
@@ -595,6 +691,7 @@ export default function StockInformationView() {
   // HANDLERS: DELETE STOCK RECORD
   // ==========================================
   const handleOpenDeleteStock = (record) => {
+    if (!canDelete) return;
     setDeletingRecord(record);
     setIsDeleteOpen(true);
   };
@@ -631,6 +728,7 @@ export default function StockInformationView() {
   // HANDLERS: DELETE INDIVIDUAL PURCHASE ENTRY
   // ==========================================
   const handleOpenDeletePurchaseEntry = (purchaseEntry) => {
+    if (!canDelete) return;
     setDeletingPurchaseEntry(purchaseEntry);
     setIsDeleteEntryOpen(true);
   };
@@ -704,49 +802,94 @@ export default function StockInformationView() {
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
             <div className="ps-title-row">
               <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#2563eb' }}>
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M21 8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16Z" />
-                  <path d="m3.3 7 8.7 5 8.7-5" />
-                  <path d="M12 22V12" />
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 3v18h18" />
+                  <path d="M18 17V9" />
+                  <path d="M13 17V5" />
+                  <path d="M8 17v-3" />
                 </svg>
               </div>
               <h2 id="stock-info-heading" className="ps-section-title">
-                Stock Information ({records.length})
+                Stock Information
               </h2>
             </div>
 
+            {canCreate && activeTab === 'purchased' && (
+              <button
+                type="button"
+                className="btn-primary ps-action-btn"
+                onClick={handleOpenAddStock}
+                id="add-stock-btn"
+              >
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="12" y1="5" x2="12" y2="19" />
+                  <line x1="5" y1="12" x2="19" y2="12" />
+                </svg>
+                <span>Add Stock</span>
+              </button>
+            )}
+          </div>
+
+          {/* Sub-navigation tabs: Purchased & Issued */}
+          <div
+            role="tablist"
+            aria-label="Stock Information Tabs"
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 20,
+              borderBottom: '1px solid #e2e8f0',
+              marginTop: 2,
+              marginBottom: 2,
+            }}
+          >
             <button
               type="button"
-              className="btn-primary ps-action-btn"
-              onClick={handleOpenAddStock}
-              id="add-stock-btn"
+              role="tab"
+              id="stock-tab-purchased"
+              aria-selected={activeTab === 'purchased'}
+              onClick={() => handleTabChange('purchased')}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                borderBottom: activeTab === 'purchased' ? '2px solid #2563eb' : '2px solid transparent',
+                padding: '0 2px 6px',
+                fontSize: '0.88rem',
+                fontWeight: activeTab === 'purchased' ? 600 : 500,
+                color: activeTab === 'purchased' ? '#2563eb' : '#64748b',
+                cursor: 'pointer',
+                display: 'inline-block',
+                transition: 'color 0.15s ease, border-color 0.15s ease',
+              }}
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                <line x1="12" y1="5" x2="12" y2="19" />
-                <line x1="5" y1="12" x2="19" y2="12" />
-              </svg>
-              <span>Add Stock</span>
+              {loading ? 'Purchased' : `Purchased (${records.length})`}
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              id="stock-tab-issued"
+              aria-selected={activeTab === 'issued'}
+              onClick={() => handleTabChange('issued')}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                borderBottom: activeTab === 'issued' ? '2px solid #2563eb' : '2px solid transparent',
+                padding: '0 2px 6px',
+                fontSize: '0.88rem',
+                fontWeight: activeTab === 'issued' ? 600 : 500,
+                color: activeTab === 'issued' ? '#2563eb' : '#64748b',
+                cursor: 'pointer',
+                display: 'inline-block',
+                transition: 'color 0.15s ease, border-color 0.15s ease',
+              }}
+            >
+              {issuedCount !== null ? `Issued (${issuedCount})` : 'Issued'}
             </button>
           </div>
 
-          {/* Sub-navigation tab: Vendor Purchased (matching reference UI) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 18, borderBottom: '1px solid #e2e8f0', marginTop: 2, marginBottom: 2 }}>
-            <span
-              style={{
-                fontSize: '0.88rem',
-                fontWeight: 600,
-                color: '#2563eb',
-                paddingBottom: 6,
-                borderBottom: '2px solid #2563eb',
-                display: 'inline-block',
-              }}
-            >
-              Vendor Purchased
-            </span>
-          </div>
-
-          {/* Search Toolbar */}
-          <div className="ps-toolbar-row">
+          {/* Search Toolbar (Purchased) */}
+          <div className="ps-toolbar-row saas-toolbar-card" style={{ display: activeTab === 'purchased' ? undefined : 'none' }}>
             <div className="ps-search-box-expanded">
               <span className="um-search-icon" aria-hidden="true">
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -778,11 +921,27 @@ export default function StockInformationView() {
                 </button>
               )}
             </div>
+            <button
+              type="button"
+              className="saas-reset-btn"
+              onClick={() => setSearch('')}
+              disabled={!search}
+              title="Reset search"
+            >
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+                <path d="M3 3v5h5" />
+              </svg>
+              Reset
+            </button>
           </div>
         </div>
 
         {/* Main Stock Information Table Card */}
-        <div className="ps-fixed-table-card">
+        <div
+          className="ps-fixed-table-card ps-matrix-table-card"
+          style={{ display: activeTab === 'purchased' ? undefined : 'none' }}
+        >
           {loading ? (
             <div className="um-loading-state">
               <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
@@ -805,7 +964,7 @@ export default function StockInformationView() {
                   ? `No purchased stock entries found matching "${search}".`
                   : 'Start recording your purchased centering materials by clicking the "Add Stock" button above.'}
               </p>
-              {!search && (
+              {!search && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenAddStock}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -925,7 +1084,7 @@ export default function StockInformationView() {
                             }}
                           >
                             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                              <span>{rec.party_name}</span>
+                              <span>{getPartyDisplayName(rec)}</span>
                               {rec.entries_count > 1 && (
                                 <span
                                   style={{
@@ -1008,24 +1167,26 @@ export default function StockInformationView() {
                             onClick={(e) => e.stopPropagation()}
                           >
                             <div className="um-actions-cell" style={{ justifyContent: 'center' }}>
-                              <button
-                                type="button"
-                                className="um-action-btn delete-btn"
-                                title={`Delete stock records for ${rec.party_name}`}
-                                aria-label={`Delete stock records for ${rec.party_name}`}
-                                id={`delete-stock-${rec.id}`}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleOpenDeleteStock(rec);
-                                }}
-                              >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                  <polyline points="3 6 5 6 21 6" />
-                                  <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                  <line x1="10" y1="11" x2="10" y2="17" />
-                                  <line x1="14" y1="11" x2="14" y2="17" />
-                                </svg>
-                              </button>
+                              {canDelete && (
+                                <button
+                                  type="button"
+                                  className="um-action-btn delete-btn"
+                                  title={`Delete stock records for ${getPartyDisplayName(rec)}`}
+                                  aria-label={`Delete stock records for ${getPartyDisplayName(rec)}`}
+                                  id={`delete-stock-${rec.id}`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleOpenDeleteStock(rec);
+                                  }}
+                                >
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <polyline points="3 6 5 6 21 6" />
+                                    <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                    <line x1="10" y1="11" x2="10" y2="17" />
+                                    <line x1="14" y1="11" x2="14" y2="17" />
+                                  </svg>
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1139,89 +1300,26 @@ export default function StockInformationView() {
                 </table>
               </div>
 
-              {/* Footer Pagination */}
-              <div
-                className="um-table-footer"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  flexWrap: 'wrap',
-                  gap: 10,
-                }}
-              >
-                <span>
-                  Showing {(safeCurrentPage - 1) * pageSize + 1}–{Math.min(safeCurrentPage * pageSize, filteredRecords.length)} of{' '}
-                  <strong>{filteredRecords.length}</strong> part{filteredRecords.length === 1 ? 'y' : 'ies'}
-                </span>
-
-                <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-                  <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.76rem' }}>
-                    Rows:
-                    <select
-                      value={pageSize}
-                      onChange={(e) => setPageSize(Number(e.target.value))}
-                      style={{
-                        padding: '2px 6px',
-                        borderRadius: 4,
-                        border: '1px solid #cbd5e1',
-                        background: '#ffffff',
-                        fontSize: '0.76rem',
-                        color: '#334155',
-                      }}
-                    >
-                      <option value={10}>10</option>
-                      <option value={25}>25</option>
-                      <option value={50}>50</option>
-                      <option value={100}>100</option>
-                    </select>
-                  </label>
-
-                  {totalPages > 1 && (
-                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.max(1, p - 1))}
-                        disabled={safeCurrentPage <= 1}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          border: '1px solid #cbd5e1',
-                          background: '#ffffff',
-                          color: safeCurrentPage <= 1 ? '#94a3b8' : '#334155',
-                          cursor: safeCurrentPage <= 1 ? 'not-allowed' : 'pointer',
-                          fontSize: '0.76rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Prev
-                      </button>
-                      <span style={{ fontSize: '0.76rem', fontWeight: 600 }}>
-                        {safeCurrentPage} / {totalPages}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => setCurrentPage((p) => Math.min(totalPages, p + 1))}
-                        disabled={safeCurrentPage >= totalPages}
-                        style={{
-                          padding: '2px 8px',
-                          borderRadius: 4,
-                          border: '1px solid #cbd5e1',
-                          background: '#ffffff',
-                          color: safeCurrentPage >= totalPages ? '#94a3b8' : '#334155',
-                          cursor: safeCurrentPage >= totalPages ? 'not-allowed' : 'pointer',
-                          fontSize: '0.76rem',
-                          fontWeight: 600,
-                        }}
-                      >
-                        Next
-                      </button>
-                    </div>
-                  )}
-                </div>
-              </div>
+              <TablePaginationBar
+                totalItems={filteredRecords.length}
+                currentPage={safeCurrentPage}
+                pageSize={pageSize}
+                onPageChange={setCurrentPage}
+                onPageSizeChange={setPageSize}
+                itemLabel={filteredRecords.length === 1 ? 'party' : 'parties'}
+              />
             </>
           )}
+        </div>
+
+        {/* Issued Tab: Site-Wise Material Stock Table (mounted once for live tab count & zero re-fetch on switch) */}
+        <div className={`ps-issued-tab-panel ${activeTab === 'issued' ? '' : 'is-hidden'}`}>
+          <SiteWiseMaterialStock
+            embedded={true}
+            onNotify={showToast}
+            onCountChange={setIssuedCount}
+            externalMaterials={tableMaterials}
+          />
         </div>
       </section>
 
@@ -1289,11 +1387,11 @@ export default function StockInformationView() {
 
             <form onSubmit={handleSaveStock} noValidate>
               <div className="um-modal-body" style={{ padding: '18px 22px', gap: 16 }}>
-                {/* Row 1: Party Name (Searchable Combobox supporting Vendors + Custom text) & Contact */}
+                {/* Row 1: Vendor Name (Searchable Combobox supporting Vendors + Custom text) & Contact */}
                 <div className="um-form-grid-2" style={{ gap: 14 }}>
                   <div className="um-form-group combobox-container" ref={partyComboboxRef} style={{ position: 'relative' }}>
                     <label className="um-form-label" htmlFor="stock-party-name-input">
-                      Party Name
+                      Vendor Name
                       <span className="required-badge">* Required</span>
                       {vendorsLoading && (
                         <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
@@ -1316,10 +1414,10 @@ export default function StockInformationView() {
                         style={{
                           paddingRight: form.party_name ? '60px' : '36px',
                         }}
-                        placeholder="Select vendor or type custom party name..."
+                        placeholder="Select vendor or type custom vendor name..."
                         value={form.party_name}
                         onChange={(e) => {
-                          setForm((prev) => ({ ...prev, party_name: e.target.value }));
+                          setForm((prev) => ({ ...prev, party_id: '', party_name: e.target.value }));
                           setPartyComboboxOpen(true);
                           setPartyHighlightedIndex(-1);
                           if (formErrors.party_name) {
@@ -1336,7 +1434,7 @@ export default function StockInformationView() {
                           }, 180);
                         }}
                         onKeyDown={handlePartyNameKeyDown}
-                        maxLength={255}
+                        maxLength={100}
                         required
                       />
 
@@ -1345,11 +1443,11 @@ export default function StockInformationView() {
                           <button
                             type="button"
                             className="combobox-clear-btn"
-                            title="Clear Party Name"
-                            aria-label="Clear Party Name"
+                            title="Clear Vendor Name"
+                            aria-label="Clear Vendor Name"
                             onMouseDown={(e) => {
                               e.preventDefault();
-                              setForm((prev) => ({ ...prev, party_name: '' }));
+                              setForm((prev) => ({ ...prev, party_id: '', party_name: '', contact: '' }));
                               setPartyComboboxOpen(true);
                               setPartyHighlightedIndex(-1);
                             }}
@@ -1432,18 +1530,25 @@ export default function StockInformationView() {
                           padding: '4px 0',
                         }}
                       >
-                        {filteredVendorNames.length > 0 ? (
-                          filteredVendorNames.map((vName, idx) => {
-                            const isSelected = form.party_name?.trim().toLowerCase() === vName.toLowerCase();
+                        {filteredVendors.length > 0 ? (
+                          filteredVendors.map((vendor, idx) => {
+                            const vName = (vendor.party_name || '').trim();
+                            const isSelected = form.party_id
+                              ? String(form.party_id) === String(vendor.id)
+                              : form.party_name?.trim().toLowerCase() === vName.toLowerCase();
                             const isHighlighted = idx === partyHighlightedIndex;
+                            const isDuplicateName = (vendorNameCounts.get(vName.toLowerCase()) || 0) > 1;
+                            const subLabel = isDuplicateName
+                              ? [vendor.place, vendor.mobile].filter(Boolean).join(' • ')
+                              : '';
                             return (
                               <div
-                                key={vName}
+                                key={vendor.id}
                                 role="option"
                                 aria-selected={isSelected}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  handleSelectVendor(vName);
+                                  handleSelectVendor(vendor);
                                 }}
                                 onMouseEnter={() => setPartyHighlightedIndex(idx)}
                                 style={{
@@ -1458,7 +1563,14 @@ export default function StockInformationView() {
                                   justifyContent: 'space-between',
                                 }}
                               >
-                                <span>{vName}</span>
+                                <span>
+                                  {vName}
+                                  {subLabel ? (
+                                    <span style={{ color: '#64748b', fontSize: '0.78rem', fontWeight: 400, marginLeft: 6 }}>
+                                      ({subLabel})
+                                    </span>
+                                  ) : null}
+                                </span>
                                 {isSelected && (
                                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
                                     <polyline points="20 6 9 17 4 12" />
@@ -1716,7 +1828,7 @@ export default function StockInformationView() {
                 </div>
                 <div>
                   <h3 id="view-stock-modal-title" className="um-modal-title">
-                    {activeStockRecord.party_name}
+                    {getPartyDisplayName(activeStockRecord)}
                   </h3>
                   <p className="um-modal-subtitle">
                     Purchased stock breakdown and material quantities
@@ -1749,7 +1861,7 @@ export default function StockInformationView() {
                     <div className="challan-view-item">
                       <span className="challan-view-label">Stock Source (Party Name)</span>
                       <span className="challan-view-val" style={{ fontWeight: 700 }}>
-                        {activeStockRecord.party_name}
+                        {getPartyDisplayName(activeStockRecord)}
                       </span>
                     </div>
 
@@ -1825,7 +1937,6 @@ export default function StockInformationView() {
                           <thead>
                             <tr>
                               <th style={{ width: 50, textAlign: 'center' }}>#</th>
-                              <th style={{ minWidth: 110 }}>Date</th>
                               <th>Materials</th>
                               <th style={{ width: 100, textAlign: 'right' }}>Advance</th>
                               <th style={{ width: 90, textAlign: 'center' }}>Total Qty</th>
@@ -1836,9 +1947,6 @@ export default function StockInformationView() {
                             {activeStockRecord.purchases.map((p, idx) => (
                               <tr key={p.id || idx}>
                                 <td style={{ textAlign: 'center', color: '#64748b' }}>{idx + 1}</td>
-                                <td style={{ whiteSpace: 'nowrap', fontSize: '0.82rem', color: '#475569' }}>
-                                  {formatDateTime(p.created_at)}
-                                </td>
                                 <td style={{ fontSize: '0.82rem', color: '#1e293b' }}>
                                   {(p.materials || []).map((m) => `${m.material_name}: ${m.qty}`).join(', ') || '—'}
                                 </td>
@@ -1848,34 +1956,38 @@ export default function StockInformationView() {
                                 <td style={{ textAlign: 'center', fontWeight: 700, color: '#0369a1' }}>{p.total_qty}</td>
                                 <td style={{ textAlign: 'center' }}>
                                   <div className="um-actions-cell" style={{ justifyContent: 'center', gap: 6 }}>
-                                    <button
-                                      type="button"
-                                      className="um-action-btn edit-btn"
-                                      title="Edit this purchase entry"
-                                      aria-label={`Edit purchase entry #${idx + 1}`}
-                                      id={`edit-purchase-entry-${p.id}`}
-                                      onClick={() => handleOpenEditPurchaseEntry(p)}
-                                    >
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                        <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                                      </svg>
-                                    </button>
-                                    <button
-                                      type="button"
-                                      className="um-action-btn delete-btn"
-                                      title="Delete this purchase entry"
-                                      aria-label={`Delete purchase entry #${idx + 1}`}
-                                      id={`delete-purchase-entry-${p.id}`}
-                                      onClick={() => handleOpenDeletePurchaseEntry(p)}
-                                    >
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="3 6 5 6 21 6" />
-                                        <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                        <line x1="10" y1="11" x2="10" y2="17" />
-                                        <line x1="14" y1="11" x2="14" y2="17" />
-                                      </svg>
-                                    </button>
+                                    {canEdit && (
+                                      <button
+                                        type="button"
+                                        className="um-action-btn edit-btn"
+                                        title="Edit this purchase entry"
+                                        aria-label={`Edit purchase entry #${idx + 1}`}
+                                        id={`edit-purchase-entry-${p.id}`}
+                                        onClick={() => handleOpenEditPurchaseEntry(p)}
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                                          <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                                        </svg>
+                                      </button>
+                                    )}
+                                    {canDelete && (
+                                      <button
+                                        type="button"
+                                        className="um-action-btn delete-btn"
+                                        title="Delete this purchase entry"
+                                        aria-label={`Delete purchase entry #${idx + 1}`}
+                                        id={`delete-purchase-entry-${p.id}`}
+                                        onClick={() => handleOpenDeletePurchaseEntry(p)}
+                                      >
+                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                          <polyline points="3 6 5 6 21 6" />
+                                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                                          <line x1="10" y1="11" x2="10" y2="17" />
+                                          <line x1="14" y1="11" x2="14" y2="17" />
+                                        </svg>
+                                      </button>
+                                    )}
                                   </div>
                                 </td>
                               </tr>
@@ -1952,7 +2064,7 @@ export default function StockInformationView() {
             <div className="um-modal-body">
               <p style={{ fontSize: '0.92rem', color: 'var(--slate-700)', lineHeight: 1.5, marginBottom: 12 }}>
                 Are you sure you want to delete the purchased stock record{deletingRecord.entries_count > 1 ? `s (${deletingRecord.entries_count} entries)` : ''} for{' '}
-                <strong>&quot;{deletingRecord.party_name}&quot;</strong> (Total Material Count:{' '}
+                <strong>&quot;{getPartyDisplayName(deletingRecord)}&quot;</strong> (Total Material Count:{' '}
                 <strong>{deletingRecord.total_qty || 0}</strong>)?
               </p>
 
@@ -1975,25 +2087,27 @@ export default function StockInformationView() {
                       }}
                     >
                       <div style={{ color: '#334155' }}>
-                        <strong>#{idx + 1}</strong> ({formatDateTime(p.created_at)}) — Qty: <strong>{p.total_qty}</strong>
+                        <strong>#{idx + 1}</strong> — Qty: <strong>{p.total_qty}</strong>
                         {p.materials?.length > 0 && (
                           <span style={{ color: '#64748b', marginLeft: 6 }}>
                             ({p.materials.map((m) => `${m.material_name}: ${m.qty}`).join(', ')})
                           </span>
                         )}
                       </div>
-                      <button
-                        type="button"
-                        className="um-action-btn delete-btn"
-                        disabled={deleting}
-                        title="Delete only this entry"
-                        onClick={() => handleDeleteStockConfirm(p.id, 'single')}
-                      >
-                        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                          <polyline points="3 6 5 6 21 6" />
-                          <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                        </svg>
-                      </button>
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="um-action-btn delete-btn"
+                          disabled={deleting}
+                          title="Delete only this entry"
+                          onClick={() => handleDeleteStockConfirm(p.id, 'single')}
+                        >
+                          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <polyline points="3 6 5 6 21 6" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>
@@ -2088,8 +2202,7 @@ export default function StockInformationView() {
                 Are you sure you want to delete this purchase entry?
               </p>
               <div style={{ background: '#f8fafc', padding: '10px 14px', borderRadius: 8, border: '1px solid #e2e8f0', fontSize: '0.82rem', color: '#334155', marginBottom: 12 }}>
-                <div><strong>Party:</strong> {deletingPurchaseEntry.party_name}</div>
-                <div><strong>Date:</strong> {formatDateTime(deletingPurchaseEntry.created_at)}</div>
+                <div><strong>Party:</strong> {getPartyDisplayName(deletingPurchaseEntry)}</div>
                 <div><strong>Total Qty:</strong> {deletingPurchaseEntry.total_qty || 0}</div>
                 {deletingPurchaseEntry.materials?.length > 0 && (
                   <div style={{ marginTop: 4 }}>

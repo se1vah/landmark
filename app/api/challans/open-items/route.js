@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
+import { toMySqlDateTime } from '@/lib/dateTime';
 
 /**
  * GET /api/challans/open-items
@@ -44,7 +45,7 @@ export async function GET(request) {
         s.place
       FROM \`challan_items\` ci
       JOIN \`material\` m ON m.id = ci.material_id AND m.company_id = ci.company_id
-      INNER JOIN \`challan\` c ON c.challan_no = ci.challan_no AND c.company_id = ci.company_id
+      INNER JOIN \`challan\` c ON c.id = ci.challan_id AND c.company_id = ci.company_id
       LEFT JOIN \`site\` s ON s.id = c.site_id AND s.company_id = ci.company_id
       WHERE ci.company_id = ?
         AND LOWER(TRIM(c.customer_name)) = LOWER(TRIM(?))
@@ -67,7 +68,7 @@ export async function GET(request) {
       params.push(pattern, pattern, pattern);
     }
 
-    sql += ` ORDER BY ci.challan_no DESC, ci.id ASC`;
+    sql += ` ORDER BY ci.challan_id DESC, ci.id ASC`;
 
     const items = await query(sql, params);
 
@@ -75,13 +76,11 @@ export async function GET(request) {
       success: true,
       items: (items || []).map((it) => {
         const rawQty = Number(it.qty) || 0;
-        const issueDate = it.issue_date
-          ? (it.issue_date instanceof Date ? it.issue_date.toISOString() : String(it.issue_date))
-          : null;
+        const issueDate = toMySqlDateTime(it.issue_date);
 
         return {
           id: it.id,
-          challan_no: it.challan_no,
+          challan_id: it.challan_id,
           company_id: it.company_id,
           material_id: it.material_id,
           material_name: it.material_name,
