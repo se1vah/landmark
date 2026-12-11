@@ -75,6 +75,13 @@ export async function GET(request) {
       );
     }
 
+    if (sessionUser.type === 'staff' || (sessionUser.type && sessionUser.type !== 'company')) {
+      return NextResponse.json(
+        { success: false, code: 'FORBIDDEN', message: 'Only company accounts can view activity history.' },
+        { status: 403 }
+      );
+    }
+
     const companyId = Number(sessionUser.company_id || sessionUser.companyId || sessionUser.id);
     if (!companyId || isNaN(companyId)) {
       return NextResponse.json(
