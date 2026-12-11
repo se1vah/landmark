@@ -33,6 +33,8 @@ export default function PartiesAndSitesView() {
   const [sites, setSites] = useState([]);
   const [sitesLoading, setSitesLoading] = useState(false);
   const [sitesSearch, setSitesSearch] = useState('');
+  const [sitesTaxFilter, setSitesTaxFilter] = useState('ALL'); // 'ALL' | 'EXEMPT' | 'SGST_CGST' | 'IGST'
+  const [isSitesFilterOpen, setIsSitesFilterOpen] = useState(false);
   const [sitesPage, setSitesPage] = useState(1);
   const [sitesPageSize, setSitesPageSize] = useState(25);
 
@@ -478,9 +480,13 @@ export default function PartiesAndSitesView() {
   ]);
 
   const filteredSites = useMemo(() => {
-    if (!sitesSearch.trim()) return sites;
     const q = sitesSearch.toLowerCase().trim();
     return sites.filter((s) => {
+      if (sitesTaxFilter === 'SGST_CGST' && !s.SGST_CGST) return false;
+      if (sitesTaxFilter === 'IGST' && !s.IGST) return false;
+      if (sitesTaxFilter === 'EXEMPT' && (s.SGST_CGST || s.IGST)) return false;
+
+      if (!q) return true;
       const addr1 = (s.site_address1 || '').toLowerCase();
       const addr2 = (s.site_address_line2 || '').toLowerCase();
       const place = (s.place || '').toLowerCase();
@@ -498,11 +504,11 @@ export default function PartiesAndSitesView() {
         notes.includes(q)
       );
     });
-  }, [sites, sitesSearch]);
+  }, [sites, sitesSearch, sitesTaxFilter]);
 
   useEffect(() => {
     setSitesPage(1);
-  }, [sitesSearch, sitesPageSize, selectedParty?.id]);
+  }, [sitesSearch, sitesTaxFilter, sitesPageSize, selectedParty?.id]);
 
   const sitesTotalPages = Math.max(1, Math.ceil(filteredSites.length / sitesPageSize));
   const safeSitesPage = Math.min(sitesPage, sitesTotalPages);
@@ -992,113 +998,107 @@ export default function PartiesAndSitesView() {
     }
   };
 
+  const partiesStartEntry = filteredParties.length === 0 ? 0 : (safePartiesPage - 1) * partiesPageSize + 1;
+  const partiesEndEntry = Math.min(safePartiesPage * partiesPageSize, filteredParties.length);
+  const compactPartyPages = useMemo(() => {
+    if (partiesTotalPages <= 5) {
+      return Array.from({ length: partiesTotalPages }, (_, i) => i + 1);
+    }
+    if (safePartiesPage <= 3) {
+      return [1, 2, 3, '...', partiesTotalPages];
+    }
+    if (safePartiesPage >= partiesTotalPages - 2) {
+      return [1, '...', partiesTotalPages - 2, partiesTotalPages - 1, partiesTotalPages];
+    }
+    return [1, '...', safePartiesPage - 1, safePartiesPage, safePartiesPage + 1, '...', partiesTotalPages];
+  }, [safePartiesPage, partiesTotalPages]);
+
+  const selectedPartyAddress = selectedParty ? formatFullAddress(selectedParty) : '';
+  const selectedPartyGstPan = selectedParty
+    ? [selectedParty.gst_number, selectedParty.pan_number].filter(Boolean).join(' / ')
+    : '';
+  const hasSitesFiltersActive = Boolean(sitesSearch.trim() || sitesTaxFilter !== 'ALL');
+
   return (
-    <div className="ps-management-container">
+    <div className="ps-split-container">
       {/* Toast Notification */}
       <ToastNotification notification={notification} onClose={() => setNotification(null)} />
 
-      {/* 1. PARTIES SECTION */}
-      <section className="ps-table-section" aria-labelledby="parties-heading">
-        <div className="ps-section-top-block" style={{ gap: 8 }}>
-          <div className="saas-page-header">
-            <div className="saas-page-header-left">
-              <div className="ps-title-row">
-                <div className="ps-icon-badge" style={{ background: '#eff6ff', color: '#1d63eb' }}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
-                    <circle cx="9" cy="7" r="4" />
-                    <path d="M23 21v-2a4 4 0 0 0-3-3.87" />
-                    <path d="M16 3.13a4 4 0 0 1 0 7.75" />
-                  </svg>
-                </div>
-                <h2 id="parties-heading" className="ps-section-title">
-                  <span>Parties</span>
-                  <span className="saas-count-pill">{parties.length}</span>
-                </h2>
-              </div>
-
-              <p className="ps-instruction-text">
-                Select a party row below to view and manage its corresponding sites.
-              </p>
+      {/* ===================================================================== */}
+      {/* LEFT PANE: PARTIES MASTER LIST                                        */}
+      {/* ===================================================================== */}
+      <section className="ps-split-pane ps-split-parties-pane" aria-labelledby="parties-heading">
+        <div className="ps-split-pane-header">
+          <div className="ps-split-header-title-wrap">
+            <div className="ps-split-title-line">
+              <h2 id="parties-heading" className="ps-split-title">Parties</h2>
+              <span className="ps-split-count-badge">{parties.length}</span>
             </div>
+            <p className="ps-split-subtitle">Select a party to view sites</p>
+          </div>
 
-            {canCreate && (
+          {canCreate && (
+            <button
+              type="button"
+              className="btn-primary ps-split-create-party-btn"
+              onClick={handleOpenCreateParty}
+              id="create-party-btn"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              <span>Create Party</span>
+            </button>
+          )}
+        </div>
+
+        {/* Parties Search Input */}
+        <div className="ps-split-parties-search-row">
+          <div className="ps-split-search-box">
+            <span className="ps-split-search-icon" aria-hidden="true">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <circle cx="11" cy="11" r="8" />
+                <line x1="21" y1="21" x2="16.65" y2="16.65" />
+              </svg>
+            </span>
+            <input
+              type="text"
+              className="ps-split-search-input"
+              placeholder="Search parties..."
+              value={partiesSearch}
+              onChange={(e) => setPartiesSearch(e.target.value)}
+              aria-label="Search Parties"
+              id="parties-search-input"
+            />
+            {partiesSearch && (
               <button
                 type="button"
-                className="btn-primary ps-action-btn"
-                onClick={handleOpenCreateParty}
-                id="create-party-btn"
+                className="ps-split-clear-btn"
+                onClick={() => setPartiesSearch('')}
+                title="Clear search"
+                aria-label="Clear search"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="12" y1="5" x2="12" y2="19" />
-                  <line x1="5" y1="12" x2="19" y2="12" />
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <line x1="18" y1="6" x2="6" y2="18" />
+                  <line x1="6" y1="6" x2="18" y2="18" />
                 </svg>
-                <span>Create Party</span>
               </button>
             )}
           </div>
-
-          {/* Search + Reset */}
-          <div className="ps-toolbar-row saas-toolbar-card">
-            <div className="ps-search-box-expanded">
-              <span className="um-search-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <circle cx="11" cy="11" r="8" />
-                  <line x1="21" y1="21" x2="16.65" y2="16.65" />
-                </svg>
-              </span>
-              <input
-                type="text"
-                className="um-search-input"
-                placeholder="Search Parties (Name, Mobile, Place, GST)..."
-                value={partiesSearch}
-                onChange={(e) => setPartiesSearch(e.target.value)}
-                aria-label="Search Parties"
-                id="parties-search-input"
-              />
-              {partiesSearch && (
-                <button
-                  type="button"
-                  className="um-search-clear-btn"
-                  onClick={() => setPartiesSearch('')}
-                  title="Clear search"
-                  aria-label="Clear search"
-                >
-                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="18" y1="6" x2="6" y2="18" />
-                    <line x1="6" y1="6" x2="18" y2="18" />
-                  </svg>
-                </button>
-              )}
-            </div>
-
-            <button
-              type="button"
-              className="saas-reset-btn"
-              onClick={() => setPartiesSearch('')}
-              disabled={!partiesSearch}
-              title="Reset search"
-            >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                <path d="M3 3v5h5" />
-              </svg>
-              <span>Reset</span>
-            </button>
-          </div>
         </div>
 
-        {/* Parties Table Card */}
-        <div className="ps-fixed-table-card">
+        {/* Scrollable Parties List */}
+        <div className="ps-split-parties-body" id="parties-data-table">
           {partiesLoading ? (
             <div className="um-loading-state">
-              <div className="spinner spinner-primary" style={{ width: 28, height: 28 }} />
+              <div className="spinner spinner-primary" style={{ width: 26, height: 26 }} />
               <span>Loading parties...</span>
             </div>
           ) : filteredParties.length === 0 ? (
-            <div className="um-empty-state">
+            <div className="um-empty-state" style={{ padding: '36px 20px' }}>
               <div className="um-empty-icon-wrap">
-                <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2" />
                   <circle cx="9" cy="7" r="4" />
                 </svg>
@@ -1108,363 +1108,252 @@ export default function PartiesAndSitesView() {
               </h3>
               <p className="um-empty-desc">
                 {partiesSearch
-                  ? `No party records matching "${partiesSearch}". Try a different keyword.`
-                  : 'Start by creating your first client party using the "Create Party" button above.'}
+                  ? `No party records matching "${partiesSearch}".`
+                  : 'Start by creating your first client party using "+ Create Party".'}
               </p>
               {!partiesSearch && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreateParty}>
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <line x1="12" y1="5" x2="12" y2="19" />
-                    <line x1="5" y1="12" x2="19" y2="12" />
-                  </svg>
-                  <span>Create Your First Party</span>
+                  <span>Create First Party</span>
                 </button>
               )}
             </div>
           ) : (
-            <>
-              <div className="saas-desktop-table-wrap">
-                <div className="ps-table-scroll-container">
-                  <table className="um-table" id="parties-data-table">
-                    <thead>
-                      <tr>
-                        <th style={{ width: 44, textAlign: 'center' }}>Select</th>
-                        <th>Party Name</th>
-                        <th>Mobile</th>
-                        <th style={{ minWidth: 180 }}>Address</th>
-                        <th>GST / PAN</th>
-                        <th>Sites</th>
-                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paginatedParties.map((party) => {
-                        const isSelected = selectedParty?.id === party.id;
-                        return (
-                          <tr
-                            key={party.id}
-                            className={`ps-table-row ${isSelected ? 'ps-row-selected' : ''}`}
-                            onClick={() => setSelectedParty(party)}
-                            style={{ cursor: 'pointer' }}
-                            id={`party-row-${party.id}`}
-                            aria-selected={isSelected}
-                          >
-                            <td style={{ textAlign: 'center' }} onClick={(e) => e.stopPropagation()}>
-                              <button
-                                type="button"
-                                className={`ps-select-btn ${isSelected ? 'active' : ''}`}
-                                onClick={() => setSelectedParty(party)}
-                                title={isSelected ? 'Selected Party' : 'Click to select this party and view its sites'}
-                                aria-label={`Select party ${party.party_name}`}
-                              >
-                                <span className="ps-select-dot" />
-                              </button>
-                            </td>
+            <div className="ps-split-parties-list" role="listbox" aria-label="Parties list">
+              {paginatedParties.map((party) => {
+                const isSelected = selectedParty?.id === party.id;
+                const formattedAddress = formatFullAddress(party);
+                const gstSummary = party.gst_number
+                  ? party.gst_number
+                  : isSelected
+                    ? '(No GST)'
+                    : '';
+                const subtitleLine = [formattedAddress || '—', gstSummary]
+                  .filter(Boolean)
+                  .join(' • ');
 
-                            <td>
-                              <div className="ps-name-cell">
-                                <span className="ps-party-name">{party.party_name}</span>
-                                <div className="ps-badge-group">
-                                  <span
-                                    className={`ps-tag ${party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'
-                                      }`}
-                                  >
-                                    {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
-                                  </span>
-                                  {isSelected && <span className="ps-active-chip">Active Party</span>}
-                                </div>
-                              </div>
-                            </td>
-
-                            <td>
-                              <span className="ps-info-text">
-                                {party.mobile ? (
-                                  <span className="um-contact-cell">
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="um-cell-icon">
-                                      <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                                    </svg>
-                                    {party.mobile}
-                                  </span>
-                                ) : (
-                                  <span className="text-muted">—</span>
-                                )}
-                              </span>
-                            </td>
-
-                            <td>
-                              {(() => {
-                                const formattedAddress = formatFullAddress(party);
-                                return formattedAddress ? (
-                                  <div className="ps-address-cell" title={formattedAddress}>
-                                    {formattedAddress}
-                                  </div>
-                                ) : (
-                                  <span className="text-muted">—</span>
-                                );
-                              })()}
-                            </td>
-
-                            <td>
-                              <div className="ps-tax-cell">
-                                {party.gst_number ? (
-                                  <span className="ps-gst-code" title="GST Number">
-                                    <strong>GST:</strong> {party.gst_number}
-                                  </span>
-                                ) : null}
-                                {party.pan_number ? (
-                                  <span className="ps-pan-code" title="PAN Number">
-                                    <strong>PAN:</strong> {party.pan_number}
-                                  </span>
-                                ) : null}
-                                {!party.gst_number && !party.pan_number && (
-                                  <span className="text-muted">—</span>
-                                )}
-                              </div>
-                            </td>
-
-                            <td>
-                              <span
-                                className="ps-sites-badge"
-                                title={`This party has ${party.sites_count || 0} associated site(s)`}
-                              >
-                                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                  <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                                  <polyline points="9 22 9 12 15 12 15 22" />
-                                </svg>
-                                <span>{party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}</span>
-                              </span>
-                            </td>
-
-                            <td style={{ textAlign: 'right' }} onClick={(e) => e.stopPropagation()}>
-                              <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
-                                <button
-                                  type="button"
-                                  className="um-action-btn view-btn"
-                                  title={`View ${party.party_name}`}
-                                  onClick={() => handleOpenViewParty(party)}
-                                  id={`view-party-${party.id}`}
-                                >
-                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                    <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                                    <circle cx="12" cy="12" r="3" />
-                                  </svg>
-                                </button>
-
-                                {canEdit && (
-                                  <button
-                                    type="button"
-                                    className="um-action-btn edit-btn"
-                                    title={`Edit ${party.party_name}`}
-                                    onClick={() => handleOpenEditParty(party)}
-                                    id={`edit-party-${party.id}`}
-                                  >
-                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                      <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                                    </svg>
-                                  </button>
-                                )}
-
-                                {canDelete && (
-                                  <button
-                                    type="button"
-                                    className="um-action-btn delete-btn"
-                                    title={`Delete ${party.party_name}`}
-                                    onClick={() => handleOpenDeleteParty(party)}
-                                    id={`delete-party-${party.id}`}
-                                  >
-                                    <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <path d="M3 6h18" />
-                                      <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                                    </svg>
-                                  </button>
-                                )}
-                              </div>
-                            </td>
-                          </tr>
-                        );
-                      })}
-                    </tbody>
-                  </table>
-                </div>
-              </div>
-
-              {/* Mobile Card List for Parties */}
-              <div className="saas-mobile-cards-list">
-                {paginatedParties.map((party) => {
-                  const isSelected = selectedParty?.id === party.id;
-                  const formattedAddress = formatFullAddress(party);
-                  return (
-                    <div
-                      key={`mobile-party-${party.id}`}
-                      className="saas-mobile-card"
-                      onClick={() => setSelectedParty(party)}
-                      style={{
-                        cursor: 'pointer',
-                        borderColor: isSelected ? '#2563eb' : undefined,
-                        background: isSelected ? '#f8fbff' : '#ffffff',
+                return (
+                  <div
+                    key={party.id}
+                    id={`party-row-${party.id}`}
+                    role="option"
+                    aria-selected={isSelected}
+                    className={`ps-party-list-item ${isSelected ? 'selected' : ''}`}
+                    onClick={() => setSelectedParty(party)}
+                  >
+                    <button
+                      type="button"
+                      className={`ps-select-btn ${isSelected ? 'active' : ''}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedParty(party);
                       }}
+                      title={isSelected ? 'Selected Party' : 'Click to select this party and view its sites'}
+                      aria-label={`Select party ${party.party_name}`}
                     >
-                      <div className="saas-mobile-card-top">
-                        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
-                          <span className="saas-mobile-id-badge">
-                            {party.party_name}
-                          </span>
-                          <span
-                            className={`ps-tag ${party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'}`}
-                          >
-                            {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
-                          </span>
-                          {isSelected && <span className="ps-active-chip">Active</span>}
-                        </div>
+                      <span className="ps-select-dot" />
+                    </button>
 
-                        <div className="saas-mobile-card-actions" onClick={(e) => e.stopPropagation()}>
-                          <button
-                            type="button"
-                            className="um-action-btn view-btn"
-                            title={`View ${party.party_name}`}
-                            onClick={() => handleOpenViewParty(party)}
-                          >
-                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
-                              <circle cx="12" cy="12" r="3" />
-                            </svg>
-                          </button>
-                          {canEdit && (
-                            <button
-                              type="button"
-                              className="um-action-btn edit-btn"
-                              title={`Edit ${party.party_name}`}
-                              onClick={() => handleOpenEditParty(party)}
-                            >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
-                                <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
-                              </svg>
-                            </button>
-                          )}
-                          {canDelete && (
-                            <button
-                              type="button"
-                              className="um-action-btn delete-btn"
-                              title={`Delete ${party.party_name}`}
-                              onClick={() => handleOpenDeleteParty(party)}
-                            >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                                <path d="M3 6h18" />
-                                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
-                              </svg>
-                            </button>
-                          )}
-                        </div>
+                    <div className="ps-party-item-content">
+                      <div className="ps-party-item-top">
+                        <span className="ps-party-item-name">{party.party_name}</span>
+                        <span
+                          className={`ps-tag ${
+                            party.gst_registration_type === 'Register' ? 'tag-registered' : 'tag-unregistered'
+                          }`}
+                        >
+                          {party.gst_registration_type === 'Register' ? 'Registered' : 'Unregistered'}
+                        </span>
+                        {isSelected && <span className="ps-active-chip">ACTIVE PARTY</span>}
                       </div>
 
-                      <div className="saas-mobile-card-lines">
-                        {party.mobile && (
-                          <div className="saas-mobile-card-line">
-                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z" />
-                            </svg>
-                            <span>{party.mobile}</span>
-                          </div>
-                        )}
-                        {formattedAddress && (
-                          <div className="saas-mobile-card-line">
-                            <svg className="saas-mobile-card-line-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
-                              <path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z" />
-                              <circle cx="12" cy="10" r="3" />
-                            </svg>
-                            <span>{formattedAddress}</span>
-                          </div>
-                        )}
-                        <div className="saas-mobile-card-footer">
-                          <span style={{ fontSize: '0.76rem', color: '#64748b' }}>
-                            {party.gst_number ? `GST: ${party.gst_number}` : party.pan_number ? `PAN: ${party.pan_number}` : 'Tap card to view sites'}
+                      <div className="ps-party-item-sub" title={subtitleLine}>
+                        {subtitleLine}
+                      </div>
+
+                      <div className="ps-party-item-footer-pills">
+                        <span
+                          className="ps-sites-badge"
+                          title={`This party has ${party.sites_count || 0} associated site(s)`}
+                        >
+                          <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+                            <polyline points="9 22 9 12 15 12 15 22" />
+                          </svg>
+                          <span>{party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}</span>
+                        </span>
+
+                        {isSelected && (
+                          <span className="ps-party-active-pill">
+                            <span className="ps-party-active-dot" aria-hidden="true" />
+                            Active
                           </span>
-                          <span className="saas-inline-pill">
-                            {party.sites_count || 0} Site{party.sites_count === 1 ? '' : 's'}
-                          </span>
-                        </div>
+                        )}
                       </div>
                     </div>
-                  );
-                })}
-              </div>
 
-              <TablePaginationBar
-                totalItems={filteredParties.length}
-                currentPage={safePartiesPage}
-                pageSize={partiesPageSize}
-                onPageChange={setPartiesPage}
-                onPageSizeChange={setPartiesPageSize}
-                itemLabel="parties"
-              />
-            </>
+                    <div className="ps-party-item-actions" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        className="ps-split-icon-btn view-btn"
+                        title={`View ${party.party_name}`}
+                        onClick={() => handleOpenViewParty(party)}
+                        id={`view-party-${party.id}`}
+                      >
+                        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
+                          <circle cx="12" cy="12" r="3" />
+                        </svg>
+                      </button>
+
+                      {canEdit && (
+                        <button
+                          type="button"
+                          className="ps-split-icon-btn edit-btn"
+                          title={`Edit ${party.party_name}`}
+                          onClick={() => handleOpenEditParty(party)}
+                          id={`edit-party-${party.id}`}
+                        >
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+                            <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
+                          </svg>
+                        </button>
+                      )}
+
+                      {canDelete && (
+                        <button
+                          type="button"
+                          className="ps-split-icon-btn delete-btn"
+                          title={`Delete ${party.party_name}`}
+                          onClick={() => handleOpenDeleteParty(party)}
+                          id={`delete-party-${party.id}`}
+                        >
+                          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                            <path d="M3 6h18" />
+                            <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+                          </svg>
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           )}
         </div>
-      </section>
 
-      {/* ========================================================================= */}
-      {/* 2. SITES SECTION                                                          */}
-      {/* ========================================================================= */}
-      <section className="ps-table-section ps-sites-section" aria-labelledby="sites-heading">
-        <div className="ps-section-top-block" style={{ gap: 8 }}>
-          <div className="saas-page-header">
-            <div className="saas-page-header-left">
-              <div className="ps-title-row">
-                <div className="ps-icon-badge badge-sites">
-                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                    <path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                    <polyline points="9 22 9 12 15 12 15 22" />
-                  </svg>
-                </div>
-                <h2 id="sites-heading" className="ps-section-title">
-                  {selectedParty ? (
-                    <>
-                      <span>Sites For: {selectedParty.party_name}</span>
-                      <span className="saas-count-pill">{sites.length}</span>
-                    </>
-                  ) : (
-                    <>
-                      <span>Sites</span>
-                      <span className="saas-count-pill">0</span>
-                    </>
-                  )}
-                </h2>
-              </div>
-            </div>
+        {/* Compact Footer Pagination for Parties */}
+        {!partiesLoading && filteredParties.length > 0 && (
+          <div className="ps-split-parties-footer">
+            <span className="ps-split-footer-summary">
+              Showing <strong>{partiesStartEntry}–{partiesEndEntry}</strong> of <strong>{filteredParties.length}</strong>
+            </span>
 
-            {canCreate && (
+            <div className="ps-split-compact-pages" role="navigation" aria-label="Parties pagination">
               <button
                 type="button"
-                className="btn-primary ps-action-btn"
-                onClick={handleOpenCreateSite}
-                disabled={!selectedParty}
-                title={selectedParty ? `Create new site for ${selectedParty.party_name}` : 'Select a party first'}
-                id="create-site-btn"
+                className="ps-split-page-btn"
+                onClick={() => setPartiesPage(Math.max(1, safePartiesPage - 1))}
+                disabled={safePartiesPage <= 1}
+                aria-label="Previous page"
               >
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <line x1="12" y1="5" x2="12" y2="19" />
-                  <line x1="5" y1="12" x2="19" y2="12" />
-                </svg>
-                <span>Create Site</span>
+                ‹
               </button>
+
+              {compactPartyPages.map((p, idx) =>
+                p === '...' ? (
+                  <span key={`party-ellipsis-${idx}`} className="ps-split-page-ellipsis">
+                    ...
+                  </span>
+                ) : (
+                  <button
+                    key={p}
+                    type="button"
+                    className={`ps-split-page-btn ${p === safePartiesPage ? 'active' : ''}`}
+                    onClick={() => setPartiesPage(p)}
+                    aria-current={p === safePartiesPage ? 'page' : undefined}
+                  >
+                    {p}
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                className="ps-split-page-btn"
+                onClick={() => setPartiesPage(Math.min(partiesTotalPages, safePartiesPage + 1))}
+                disabled={safePartiesPage >= partiesTotalPages}
+                aria-label="Next page"
+              >
+                ›
+              </button>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ===================================================================== */}
+      {/* RIGHT PANE: SITES FOR SELECTED PARTY                                  */}
+      {/* ===================================================================== */}
+      <section className="ps-split-pane ps-split-sites-pane" aria-labelledby="sites-heading">
+        <div className="ps-split-pane-header ps-split-sites-header">
+          <div className="ps-split-header-title-wrap">
+            <div className="ps-split-title-line">
+              <h2 id="sites-heading" className="ps-split-title">
+                {selectedParty ? `Sites For: ${selectedParty.party_name}` : 'Sites'}
+              </h2>
+              <span className="ps-split-count-badge">
+                {sites.length} {sites.length === 1 ? 'Site' : 'Sites'}
+              </span>
+            </div>
+
+            {selectedParty ? (
+              <div className="ps-split-party-meta">
+                <span>Mobile: {selectedParty.mobile || '—'}</span>
+                <span className="ps-split-meta-sep">|</span>
+                <span>Address: {selectedPartyAddress || '—'}</span>
+                <span className="ps-split-meta-sep">|</span>
+                <span>GST/PAN: {selectedPartyGstPan || '—'}</span>
+              </div>
+            ) : (
+              <p className="ps-split-subtitle">Select a party from the left list to view and manage its sites</p>
             )}
           </div>
 
-          {/* Search + Reset */}
-          <div className="ps-toolbar-row saas-toolbar-card">
-            <div className="ps-search-box-expanded">
-              <span className="um-search-icon" aria-hidden="true">
-                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          {canCreate && (
+            <button
+              type="button"
+              className="ps-split-outline-btn"
+              onClick={handleOpenCreateSite}
+              disabled={!selectedParty}
+              title={selectedParty ? `Create new site for ${selectedParty.party_name}` : 'Select a party first'}
+              id="create-site-btn"
+            >
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
+                <line x1="12" y1="5" x2="12" y2="19" />
+                <line x1="5" y1="12" x2="19" y2="12" />
+              </svg>
+              <span>Create Site</span>
+            </button>
+          )}
+        </div>
+
+        {/* Search + Reset + Filter Toolbar */}
+        <div className="ps-split-sites-toolbar-wrap">
+          <div className="ps-split-sites-toolbar">
+            <div className="ps-split-search-box" style={{ flex: 1 }}>
+              <span className="ps-split-search-icon" aria-hidden="true">
+                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                   <circle cx="11" cy="11" r="8" />
                   <line x1="21" y1="21" x2="16.65" y2="16.65" />
                 </svg>
               </span>
               <input
                 type="text"
-                className="um-search-input"
-                placeholder={selectedParty ? `Search Sites for ${selectedParty.party_name}...` : "Search Sites (Select a party first)..."}
+                className="ps-split-search-input"
+                placeholder={
+                  selectedParty ? `Search Sites for ${selectedParty.party_name}...` : 'Search Sites...'
+                }
                 value={sitesSearch}
                 onChange={(e) => setSitesSearch(e.target.value)}
                 disabled={!selectedParty}
@@ -1474,7 +1363,7 @@ export default function PartiesAndSitesView() {
               {sitesSearch && (
                 <button
                   type="button"
-                  className="um-search-clear-btn"
+                  className="ps-split-clear-btn"
                   onClick={() => setSitesSearch('')}
                   title="Clear search"
                   aria-label="Clear search"
@@ -1489,22 +1378,43 @@ export default function PartiesAndSitesView() {
 
             <button
               type="button"
-              className="saas-reset-btn"
-              onClick={() => setSitesSearch('')}
-              disabled={!sitesSearch}
-              title="Reset search"
+              className={`ps-split-filter-btn ${isSitesFilterOpen || sitesTaxFilter !== 'ALL' ? 'active' : ''}`}
+              onClick={() => setIsSitesFilterOpen((prev) => !prev)}
+              disabled={!selectedParty}
+              title="Filter sites by tax configuration"
+              aria-label="Filter sites by tax configuration"
+              aria-expanded={isSitesFilterOpen}
             >
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
-                <path d="M3 3v5h5" />
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                <polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3" />
               </svg>
-              <span>Reset</span>
             </button>
           </div>
+
+          {isSitesFilterOpen && selectedParty && (
+            <div className="ps-split-tax-filter-bar" role="group" aria-label="Filter by Tax Config">
+              <span className="ps-split-tax-filter-label">Tax Config:</span>
+              {[
+                { key: 'ALL', label: 'All' },
+                { key: 'EXEMPT', label: 'Exempt' },
+                { key: 'SGST_CGST', label: 'SGST + CGST' },
+                { key: 'IGST', label: 'IGST' },
+              ].map((opt) => (
+                <button
+                  key={opt.key}
+                  type="button"
+                  className={`ps-split-tax-chip ${sitesTaxFilter === opt.key ? 'active' : ''}`}
+                  onClick={() => setSitesTaxFilter(opt.key)}
+                >
+                  {opt.label}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
-        {/* Sites Table Card */}
-        <div className="ps-fixed-table-card">
+        {/* Sites Table Body */}
+        <div className="ps-split-sites-body">
           {!selectedParty ? (
             <div className="um-empty-state">
               <div className="um-empty-icon-wrap" style={{ background: 'var(--amber-50)', color: 'var(--amber-600)' }}>
@@ -1516,7 +1426,7 @@ export default function PartiesAndSitesView() {
               </div>
               <h3 className="um-empty-title">No Party Selected</h3>
               <p className="um-empty-desc">
-                Please click on a row in the Parties table above to view and manage its associated sites.
+                Select a party on the left to view and manage its associated sites.
               </p>
             </div>
           ) : sitesLoading ? (
@@ -1533,14 +1443,14 @@ export default function PartiesAndSitesView() {
                 </svg>
               </div>
               <h3 className="um-empty-title">
-                {sitesSearch ? 'No sites match your search' : `No sites found for ${selectedParty.party_name}`}
+                {hasSitesFiltersActive ? 'No sites match your search' : `No sites found for ${selectedParty.party_name}`}
               </h3>
               <p className="um-empty-desc">
-                {sitesSearch
-                  ? `No site records matching "${sitesSearch}".`
+                {hasSitesFiltersActive
+                  ? 'Try clearing or adjusting your search query and tax config filter.'
                   : `Add the first site address or centering location for "${selectedParty.party_name}".`}
               </p>
-              {!sitesSearch && canCreate && (
+              {!hasSitesFiltersActive && canCreate && (
                 <button type="button" className="btn-primary" onClick={handleOpenCreateSite}>
                   <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                     <line x1="12" y1="5" x2="12" y2="19" />
@@ -1552,40 +1462,38 @@ export default function PartiesAndSitesView() {
             </div>
           ) : (
             <>
-              <div className="saas-desktop-table-wrap">
-                <div className="ps-table-scroll-container">
-                  <table className="um-table" id="sites-data-table">
-                    <thead>
-                      <tr>
-                        <th style={{ minWidth: 180 }}>Site Address</th>
-                        <th>Opening Balance</th>
-                        <th>Tax Config</th>
-                        <th style={{ textAlign: 'right', minWidth: 120 }}>Action</th>
-                      </tr>
-                    </thead>
-                    <tbody>
-                      {paginatedSites.map((site) => (
+              <div className="saas-desktop-table-wrap ps-split-sites-table-wrap">
+                <table className="ps-split-sites-table" id="sites-data-table">
+                  <thead>
+                    <tr>
+                      <th>SITE ADDRESS</th>
+                      <th style={{ textAlign: 'right', width: '165px' }}>OPENING BALANCE</th>
+                      <th style={{ width: '170px', paddingLeft: '24px' }}>TAX CONFIG</th>
+                      <th style={{ textAlign: 'right', width: '130px' }}>ACTION</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {paginatedSites.map((site) => {
+                      const formattedAddress = formatFullAddress(site);
+                      return (
                         <tr key={site.id} id={`site-row-${site.id}`}>
                           <td>
-                            {(() => {
-                              const formattedAddress = formatFullAddress(site);
-                              return formattedAddress ? (
-                                <div className="ps-address-cell" title={formattedAddress}>
-                                  {formattedAddress}
-                                </div>
-                              ) : (
-                                <span className="text-muted">—</span>
-                              );
-                            })()}
+                            {formattedAddress ? (
+                              <div className="ps-split-site-address" title={formattedAddress}>
+                                {formattedAddress}
+                              </div>
+                            ) : (
+                              <span className="text-muted">—</span>
+                            )}
                           </td>
 
-                          <td>
-                            <span className="ps-balance-text">
+                          <td style={{ textAlign: 'right' }}>
+                            <span className="ps-split-balance-text">
                               {formatCurrency(site.opening_balance)}
                             </span>
                           </td>
 
-                          <td>
+                          <td style={{ paddingLeft: '24px' }}>
                             {site.SGST_CGST ? (
                               <span className="ps-tax-pill pill-sgst">
                                 SGST + CGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}
@@ -1595,20 +1503,20 @@ export default function PartiesAndSitesView() {
                                 IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
                               </span>
                             ) : (
-                              <span className="ps-tax-pill pill-exempt">Exempt</span>
+                              <span className="ps-split-exempt-pill">Exempt</span>
                             )}
                           </td>
 
                           <td style={{ textAlign: 'right' }}>
-                            <div className="um-actions-cell" style={{ justifyContent: 'flex-end' }}>
+                            <div className="ps-split-row-actions">
                               <button
                                 type="button"
-                                className="um-action-btn view-btn"
+                                className="ps-split-icon-btn view-btn"
                                 title={`View site ${site.site_address1}`}
                                 onClick={() => handleOpenViewSite(site)}
                                 id={`view-site-${site.id}`}
                               >
-                                <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                                   <circle cx="12" cy="12" r="3" />
                                 </svg>
@@ -1617,12 +1525,12 @@ export default function PartiesAndSitesView() {
                               {canEdit && (
                                 <button
                                   type="button"
-                                  className="um-action-btn edit-btn"
+                                  className="ps-split-icon-btn edit-btn"
                                   title={`Edit site ${site.site_address1}`}
                                   onClick={() => handleOpenEditSite(site)}
                                   id={`edit-site-${site.id}`}
                                 >
-                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                                     <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                                   </svg>
@@ -1632,12 +1540,12 @@ export default function PartiesAndSitesView() {
                               {canDelete && (
                                 <button
                                   type="button"
-                                  className="um-action-btn delete-btn"
+                                  className="ps-split-icon-btn delete-btn"
                                   title={`Delete site ${site.site_address1}`}
                                   onClick={() => handleOpenDeleteSite(site)}
                                   id={`delete-site-${site.id}`}
                                 >
-                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <path d="M3 6h18" />
                                     <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                                   </svg>
@@ -1646,14 +1554,14 @@ export default function PartiesAndSitesView() {
                             </div>
                           </td>
                         </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+                      );
+                    })}
+                  </tbody>
+                </table>
               </div>
 
               {/* Mobile Card List for Sites */}
-              <div className="saas-mobile-cards-list">
+              <div className="saas-mobile-cards-list" style={{ padding: '12px' }}>
                 {paginatedSites.map((site) => {
                   const formattedAddress = formatFullAddress(site);
                   return (
@@ -1669,14 +1577,14 @@ export default function PartiesAndSitesView() {
                               IGST{site.gst_rate !== null && site.gst_rate !== undefined ? ` (${site.gst_rate}%)` : ''}{site.sez ? ' • SEZ' : ''}
                             </span>
                           ) : (
-                            <span className="ps-tax-pill pill-exempt">Exempt</span>
+                            <span className="ps-split-exempt-pill">Exempt</span>
                           )}
                         </div>
 
                         <div className="saas-mobile-card-actions">
                           <button
                             type="button"
-                            className="um-action-btn view-btn"
+                            className="ps-split-icon-btn view-btn"
                             title={`View site ${site.site_address1}`}
                             onClick={() => handleOpenViewSite(site)}
                           >
@@ -1688,11 +1596,11 @@ export default function PartiesAndSitesView() {
                           {canEdit && (
                             <button
                               type="button"
-                              className="um-action-btn edit-btn"
+                              className="ps-split-icon-btn edit-btn"
                               title={`Edit site ${site.site_address1}`}
                               onClick={() => handleOpenEditSite(site)}
                             >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
                                 <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z" />
                               </svg>
@@ -1701,11 +1609,11 @@ export default function PartiesAndSitesView() {
                           {canDelete && (
                             <button
                               type="button"
-                              className="um-action-btn delete-btn"
+                              className="ps-split-icon-btn delete-btn"
                               title={`Delete site ${site.site_address1}`}
                               onClick={() => handleOpenDeleteSite(site)}
                             >
-                              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
+                              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2">
                                 <path d="M3 6h18" />
                                 <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
                               </svg>
@@ -1732,18 +1640,22 @@ export default function PartiesAndSitesView() {
                   );
                 })}
               </div>
-
-              <TablePaginationBar
-                totalItems={filteredSites.length}
-                currentPage={safeSitesPage}
-                pageSize={sitesPageSize}
-                onPageChange={setSitesPage}
-                onPageSizeChange={setSitesPageSize}
-                itemLabel="sites"
-              />
             </>
           )}
         </div>
+
+        {selectedParty && !sitesLoading && filteredSites.length > 0 && (
+          <div className="ps-split-sites-footer">
+            <TablePaginationBar
+              totalItems={filteredSites.length}
+              currentPage={safeSitesPage}
+              pageSize={sitesPageSize}
+              onPageChange={setSitesPage}
+              onPageSizeChange={setSitesPageSize}
+              itemLabel="sites"
+            />
+          </div>
+        )}
       </section>
 
       {/* ========================================================================= */}
