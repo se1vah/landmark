@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { query } from '@/lib/db';
 import { signSessionToken, getSessionCookieOptions } from '@/lib/auth';
 import { buildPermissionState, toPermissionBool } from '@/lib/permissionUtils';
+import { getCompanyStaffLogoutVersion } from '@/lib/staffLogoutEvents';
 
 export async function POST(request) {
   try {
@@ -122,6 +123,8 @@ export async function POST(request) {
         false
       );
 
+      const staffLogoutVersion = await getCompanyStaffLogoutVersion(user.company_id);
+
       // Create session payload for staff
       const sessionPayload = {
         id: user.id,
@@ -140,6 +143,7 @@ export async function POST(request) {
         create_access: staffPermissions.create_access,
         edit_access: staffPermissions.edit_access,
         delete_access: staffPermissions.delete_access,
+        staffLogoutVersion,
       };
 
       const token = await signSessionToken(sessionPayload);

@@ -1,13 +1,19 @@
 import { NextResponse } from 'next/server';
 import { getCurrentCompany } from '@/lib/auth';
-import { addStaffSubscriber, emitAllStaffLogout } from '@/lib/staffLogoutEvents';
+import {
+  addStaffSubscriber,
+  emitAllStaffLogout,
+  getCompanyStaffLogoutVersion,
+  incrementCompanyStaffLogoutVersion,
+} from '@/lib/staffLogoutEvents';
 
 export const dynamic = 'force-dynamic';
 
 /**
  * GET /api/all-staff-logout
  * Opens a Server-Sent Events (SSE) stream for logged-in staff users
- * so they receive real-time forced logout events from their company admin.
+ * so they receive real-time forced logout events from their company admin
+ * across both same-server memory and shared-database multi-system sessions.
  */
 export async function GET(request) {
   const sessionUser = await getCurrentCompany();
@@ -33,12 +39,15 @@ export async function GET(request) {
     );
   }
 
+  const tokenLogoutVersion = Number(sessionUser.staffLogoutVersion || 0);
   const encoder = new TextEncoder();
   let cleanup = () => {};
 
   const stream = new ReadableStream({
     start(controller) {
       let closed = false;
+      let sentLogout = false;
+      let checkingDb = false;
 
       const safeEnqueue = (chunk) => {
         if (closed) return;
@@ -50,25 +59,54 @@ export async function GET(request) {
       };
 
       const sendLogoutEvent = (payload) => {
+        if (sentLogout || closed) return;
+        sentLogout = true;
         const data = JSON.stringify({
           reason: payload?.reason || 'all_staff_logout',
+          logoutVersion: payload?.logoutVersion ?? null,
           timestamp: payload?.timestamp || Date.now(),
         });
         safeEnqueue(`event: force-logout\ndata: ${data}\n\n`);
       };
 
+      const checkPersistedLogout = async () => {
+        if (closed || sentLogout || checkingDb) return;
+        checkingDb = true;
+        try {
+          const latestVersion = await getCompanyStaffLogoutVersion(companyId);
+          if (latestVersion > tokenLogoutVersion) {
+            sendLogoutEvent({
+              reason: 'all_staff_logout',
+              logoutVersion: latestVersion,
+              timestamp: Date.now(),
+            });
+          }
+        } catch {
+          // Ignore transient DB check errors during SSE polling
+        } finally {
+          checkingDb = false;
+        }
+      };
+
       const unsubscribe = addStaffSubscriber(companyId, sendLogoutEvent);
 
-      // Initial SSE retry + connection comment
-      safeEnqueue(`retry: 3000\n: connected\n\n`);
+      // Initial SSE retry + 2KB flush padding so proxies/browsers deliver events immediately
+      safeEnqueue(`retry: 2000\n:${' '.repeat(2048)}\n\n`);
+
+      // Check immediately on stream open in case logout happened before/during reconnect
+      checkPersistedLogout();
+
+      // Sync across separate machines / processes every 2 seconds via shared DB
+      const dbSyncTimer = setInterval(checkPersistedLogout, 2000);
 
       const keepAliveTimer = setInterval(() => {
         safeEnqueue(`: keepalive\n\n`);
-      }, 25000);
+      }, 15000);
 
       cleanup = () => {
         if (closed) return;
         closed = true;
+        clearInterval(dbSyncTimer);
         clearInterval(keepAliveTimer);
         unsubscribe();
         try {
@@ -92,6 +130,7 @@ export async function GET(request) {
       'Content-Type': 'text/event-stream; charset=utf-8',
       'Cache-Control': 'no-cache, no-transform',
       Connection: 'keep-alive',
+      'Content-Encoding': 'none',
       'X-Accel-Buffering': 'no',
     },
   });
@@ -99,7 +138,8 @@ export async function GET(request) {
 
 /**
  * POST /api/all-staff-logout
- * Emits a company-scoped SSE force-logout event to all connected staff browsers.
+ * Emits a company-scoped SSE force-logout event to all connected staff browsers
+ * and persists the incremented logout version in MySQL so all systems/processes enforce it.
  * Restricted exclusively to Company Admin accounts.
  */
 export async function POST() {
@@ -127,8 +167,11 @@ export async function POST() {
       );
     }
 
+    const logoutVersion = await incrementCompanyStaffLogoutVersion(companyId);
+
     const notifiedSessions = emitAllStaffLogout(companyId, {
       reason: 'all_staff_logout',
+      logoutVersion,
       issuedBy: sessionUser.id,
       timestamp: Date.now(),
     });
@@ -138,6 +181,7 @@ export async function POST() {
         success: true,
         message: 'All connected staff users have been logged out.',
         notifiedSessions,
+        logoutVersion,
       },
       { status: 200 }
     );

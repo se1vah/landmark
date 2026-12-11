@@ -90,8 +90,8 @@ export default function UserManagementView() {
       }
       const count = Number(data.notifiedSessions) || 0;
       const msg = count > 0
-        ? `Logged out all active staff sessions (${count} connected).`
-        : 'All staff logout event sent. No active staff sessions were connected.';
+        ? `Logged out all active staff sessions (${count} local connected; remote sessions synced).`
+        : 'All staff logout triggered successfully. Active staff sessions will be logged out.';
       showToast(msg, 'success');
     } catch (err) {
       console.error('Failed to trigger all staff logout:', err);

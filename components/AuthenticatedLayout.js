@@ -2,6 +2,7 @@ import { redirect } from 'next/navigation';
 import { getCurrentCompany } from '@/lib/auth';
 import { query } from '@/lib/db';
 import { buildPermissionState } from '@/lib/permissionUtils';
+import { getCompanyStaffLogoutVersion } from '@/lib/staffLogoutEvents';
 import Header from '@/components/Header';
 import Sidebar from '@/components/Sidebar';
 import AuthenticatedShell from '@/components/AuthenticatedShell';
@@ -28,6 +29,11 @@ export default async function AuthenticatedLayout({ children }) {
       );
       if (!rows || rows.length === 0 || rows[0].status !== 'Active' || rows[0].company_status !== 'Active') {
         redirect('/api/logout?reason=invalid_session');
+      }
+      const companyId = Number(sessionUser.company_id || sessionUser.companyId);
+      const latestLogoutVersion = await getCompanyStaffLogoutVersion(companyId);
+      if (latestLogoutVersion > Number(sessionUser.staffLogoutVersion || 0)) {
+        redirect('/api/logout?reason=all_staff_logout');
       }
     } else {
       rows = await query(
