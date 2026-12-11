@@ -1,6 +1,6 @@
 'use client';
 
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { usePathname } from 'next/navigation';
 import Header from '@/components/Header';
 import Sidebar from '@/components/Sidebar';
@@ -14,6 +14,43 @@ export default function AuthenticatedShell({
 }) {
   const pathname = usePathname();
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isForcingLogoutRef = useRef(false);
+
+  // Listen for admin-initiated All Staff Logout SSE events when signed in as staff
+  useEffect(() => {
+    if (userType !== 'staff' || typeof window === 'undefined' || typeof EventSource === 'undefined') {
+      return undefined;
+    }
+
+    const eventSource = new EventSource('/api/all-staff-logout');
+
+    const handleForceLogout = async () => {
+      if (isForcingLogoutRef.current) return;
+      isForcingLogoutRef.current = true;
+      eventSource.close();
+
+      let cleared = false;
+      try {
+        const res = await fetch('/api/logout', { method: 'POST', cache: 'no-store' });
+        cleared = res.ok;
+      } catch {
+        cleared = false;
+      }
+
+      if (cleared) {
+        window.location.replace('/login?reason=all_staff_logout');
+      } else {
+        window.location.replace('/api/logout?reason=all_staff_logout');
+      }
+    };
+
+    eventSource.addEventListener('force-logout', handleForceLogout);
+
+    return () => {
+      eventSource.removeEventListener('force-logout', handleForceLogout);
+      eventSource.close();
+    };
+  }, [userType]);
 
   // Close mobile drawer automatically on route changes
   useEffect(() => {

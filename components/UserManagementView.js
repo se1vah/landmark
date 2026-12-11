@@ -59,6 +59,7 @@ export default function UserManagementView() {
   const [showEditPassword, setShowEditPassword] = useState(false);
 
   const [deleteSubmitting, setDeleteSubmitting] = useState(false);
+  const [isLoggingOutAllStaff, setIsLoggingOutAllStaff] = useState(false);
 
   // State: Roles Management inside Modal
   const [newRoleForm, setNewRoleForm] = useState({ role_type_name: '', description: '' });
@@ -71,6 +72,33 @@ export default function UserManagementView() {
     setTimeout(() => {
       setNotification((curr) => (curr?.message === message ? null : curr));
     }, 4500);
+  };
+
+  // Emit SSE event to log out all connected staff users
+  const handleAllStaffLogout = async () => {
+    if (isLoggingOutAllStaff) return;
+    setIsLoggingOutAllStaff(true);
+    try {
+      const res = await fetch('/api/all-staff-logout', {
+        method: 'POST',
+        cache: 'no-store',
+      });
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        showToast(data.message || 'Failed to log out all staff users.', 'error');
+        return;
+      }
+      const count = Number(data.notifiedSessions) || 0;
+      const msg = count > 0
+        ? `Logged out all active staff sessions (${count} connected).`
+        : 'All staff logout event sent. No active staff sessions were connected.';
+      showToast(msg, 'success');
+    } catch (err) {
+      console.error('Failed to trigger all staff logout:', err);
+      showToast('Network error while logging out all staff users.', 'error');
+    } finally {
+      setIsLoggingOutAllStaff(false);
+    }
   };
 
   // Fetch Roles
@@ -417,6 +445,22 @@ export default function UserManagementView() {
               <circle cx="12" cy="12" r="3" />
             </svg>
             <span>Manage Roles</span>
+          </button>
+
+          <button
+            type="button"
+            className="btn-logout-all-staff"
+            onClick={handleAllStaffLogout}
+            disabled={isLoggingOutAllStaff}
+            id="all-staff-logout-btn"
+            title="Log out all currently logged-in staff users"
+          >
+            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4" />
+              <polyline points="16 17 21 12 16 7" />
+              <line x1="21" y1="12" x2="9" y2="12" />
+            </svg>
+            <span>{isLoggingOutAllStaff ? 'Logging Out...' : 'All Staff Logout'}</span>
           </button>
 
           <button

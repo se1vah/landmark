@@ -30,6 +30,12 @@ function LoginForm() {
         type: 'SESSION_EXPIRED',
         message: 'Your previous session was invalid or the account was not found. Please log in or create an account.',
       });
+    } else if (reason === 'all_staff_logout') {
+      setActiveTab('staff');
+      setErrorState({
+        type: 'SESSION_EXPIRED',
+        message: 'You have been logged out by your company administrator. Please log in again.',
+      });
     } else if (reason === 'db_error') {
       setErrorState({
         type: 'DATABASE_ERROR',
