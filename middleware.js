@@ -4,6 +4,25 @@ import { jwtVerify } from 'jose';
 const JWT_SECRET_STRING = process.env.JWT_SECRET || 'landmark_associates_default_secret_key_change_in_production';
 const SECRET_KEY = new TextEncoder().encode(JWT_SECRET_STRING);
 const COOKIE_NAME = 'company_session';
+const PUBLIC_ORIGIN = new URL(
+  process.env.APP_PUBLIC_URL || 'https://129.203.102.197:3001'
+).origin;
+
+/**
+ * Build a redirect URL anchored to the configured public origin.
+ * Preserves any provided query parameters without leaking internal proxy hosts.
+ */
+function buildPublicUrl(path, queryParams) {
+  const url = new URL(path, PUBLIC_ORIGIN);
+  if (queryParams) {
+    for (const [key, value] of Object.entries(queryParams)) {
+      if (value !== undefined && value !== null) {
+        url.searchParams.set(key, value);
+      }
+    }
+  }
+  return url;
+}
 
 export async function middleware(request) {
   const { pathname } = request.nextUrl;
@@ -44,8 +63,7 @@ export async function middleware(request) {
     pathname.startsWith('/more-settings')
   ) {
     if (!isAuthenticated) {
-      const loginUrl = new URL('/login', request.url);
-      loginUrl.searchParams.set('redirect', pathname);
+      const loginUrl = buildPublicUrl('/login', { redirect: pathname });
       const response = NextResponse.redirect(loginUrl);
       // Clean up invalid cookie if any
       if (token && !isAuthenticated) {
@@ -63,7 +81,7 @@ export async function middleware(request) {
     pathname.startsWith('/users')
   ) {
     if (isAuthenticated && userType !== 'company') {
-      const dashboardUrl = new URL('/dashboard', request.url);
+      const dashboardUrl = buildPublicUrl('/dashboard');
       return NextResponse.redirect(dashboardUrl);
     }
   }
@@ -84,14 +102,14 @@ export async function middleware(request) {
     }
 
     if (isAuthenticated) {
-      const dashboardUrl = new URL('/dashboard', request.url);
+      const dashboardUrl = buildPublicUrl('/dashboard');
       return NextResponse.redirect(dashboardUrl);
     }
   }
 
   // Redirect root path to dashboard or login
   if (pathname === '/') {
-    const targetUrl = new URL(isAuthenticated ? '/dashboard' : '/login', request.url);
+    const targetUrl = buildPublicUrl(isAuthenticated ? '/dashboard' : '/login');
     return NextResponse.redirect(targetUrl);
   }
 
