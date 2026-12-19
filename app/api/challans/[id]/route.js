@@ -293,6 +293,10 @@ export async function PUT(request, { params }) {
       ? (body.vehicle_no ? String(body.vehicle_no).trim().slice(0, 30) : null)
       : currentChallan.vehicle_no;
 
+    const driverName = body.driver_name !== undefined
+      ? (body.driver_name ? String(body.driver_name).trim().slice(0, 255) : null)
+      : currentChallan.driver_name;
+
     let challanNumberVal = currentChallan.challan_number !== undefined ? currentChallan.challan_number : null;
     if (body.challan_number !== undefined) {
       const parsedChallanNumber = parseOptionalChallanNumber(body.challan_number);
@@ -469,6 +473,7 @@ export async function PUT(request, { params }) {
           labour = ?,
           oil_cleaning = ?,
           vehicle_no = ?,
+          driver_name = ?,
           challan_number = ?,
           advance_payment = ?,
           payment_id = ?
@@ -486,6 +491,7 @@ export async function PUT(request, { params }) {
         labour ? 1 : 0,
         oilCleaning ? 1 : 0,
         vehicleNo,
+        driverName,
         challanNumberVal,
         newAdvancePayment,
         finalPaymentId,

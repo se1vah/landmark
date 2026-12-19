@@ -48,6 +48,7 @@ export async function GET(request) {
         c.labour,
         c.oil_cleaning,
         c.vehicle_no,
+        c.driver_name,
         c.challan_number,
         c.advance_payment,
         c.payment_id,
@@ -117,12 +118,13 @@ export async function GET(request) {
         CAST(COALESCE(c.challan_number, '') AS CHAR) LIKE ? OR
         c.customer_name LIKE ? OR
         c.vehicle_no LIKE ? OR
+        c.driver_name LIKE ? OR
         p.party_name LIKE ? OR
         s.site_address1 LIKE ? OR
         s.place LIKE ?
       )`;
       const pattern = `%${searchQuery}%`;
-      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern);
+      params.push(pattern, pattern, pattern, pattern, pattern, pattern, pattern, pattern);
     }
 
     sql += ` ORDER BY c.id ASC`;
@@ -354,6 +356,7 @@ export async function POST(request) {
     const customerAddress = body.customer_address ? String(body.customer_address).trim() : null;
     const mobileNumber = body.mobile_number ? String(body.mobile_number).trim().slice(0, 15) : null;
     const vehicleNo = body.vehicle_no ? String(body.vehicle_no).trim().slice(0, 30) : null;
+    const driverName = body.driver_name ? String(body.driver_name).trim().slice(0, 255) : null;
 
     const parsedChallanNumber = parseOptionalChallanNumber(body.challan_number);
     if (!parsedChallanNumber.valid) {
@@ -505,9 +508,9 @@ export async function POST(request) {
       const insertChallanSql = `
         INSERT INTO \`challan\` (
           company_id, site_id, quotation_id, challan_type, customer_name, customer_address,
-          mobile_number, labour, oil_cleaning, vehicle_no, challan_number, advance_payment, payment_id,
+          mobile_number, labour, oil_cleaning, vehicle_no, driver_name, challan_number, advance_payment, payment_id,
           date_and_time
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       `;
 
       const challanParams = [
@@ -521,6 +524,7 @@ export async function POST(request) {
         labour ? 1 : 0,
         oilCleaning ? 1 : 0,
         vehicleNo,
+        driverName,
         challanNumberVal,
         advancePayment,
         linkedPaymentId,
