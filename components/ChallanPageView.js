@@ -19,7 +19,8 @@ function getItemExcessQty(it) {
     return Math.max(0, parseInt(it.excess_qty, 10) || 0);
   }
   const retQty = parseInt(it.return_qty !== undefined ? it.return_qty : it.qty, 10) || 0;
-  return calcExcessQty(retQty, it.taken_qty);
+  const scrapQty = parseInt(it.scrap_qty, 10) || 0;
+  return calcExcessQty(retQty, it.taken_qty, scrapQty);
 }
 
 function buildReturnPayloadItems(itemsList) {
@@ -538,6 +539,7 @@ export default function ChallanPageView() {
   const [submitting, setSubmitting] = useState(false);
   const [viewLoading, setViewLoading] = useState(false);
   const [quotationFetching, setQuotationFetching] = useState(false);
+  const [downloadingId, setDownloadingId] = useState(null);
 
   // Form State
   const initialChallanForm = {
@@ -552,6 +554,7 @@ export default function ChallanPageView() {
     customer_address: '',
     mobile_number: '',
     vehicle_no: '',
+    driver_name: '',
     challan_number: '',
     labour: false,
     oil_cleaning: false,
@@ -913,22 +916,22 @@ export default function ChallanPageView() {
             rawExistingRet !== null &&
             String(rawExistingRet).trim() !== '';
           const retQtyStr = hasExistingRet ? String(rawExistingRet) : null;
-          const hasExistingExcess =
-            existing &&
-            existing.excess_qty !== undefined &&
-            existing.excess_qty !== null &&
-            String(existing.excess_qty).trim() !== '';
-          const excessQtyStr = hasExistingExcess
-            ? String(Number(existing.excess_qty) || 0)
-            : retQtyStr !== null
-            ? String(calcExcessQty(retQtyStr, m.balance_qty))
-            : null;
           const hasExistingScrap =
             existing &&
             existing.scrap_qty !== undefined &&
             existing.scrap_qty !== null &&
             String(existing.scrap_qty).trim() !== '';
           const scrapQtyStr = hasExistingScrap ? String(existing.scrap_qty) : null;
+          const computedExcess = calcExcessQty(retQtyStr ?? 0, m.balance_qty, scrapQtyStr ?? 0);
+          const hasExistingExcess =
+            existing &&
+            existing.excess_qty !== undefined &&
+            existing.excess_qty !== null &&
+            String(existing.excess_qty).trim() !== '';
+          const existingExcessNum = hasExistingExcess ? (Number(existing.excess_qty) || 0) : 0;
+          const excessQtyStr = hasExistingExcess
+            ? (existingExcessNum > 0 ? String(existingExcessNum) : null)
+            : (computedExcess > 0 ? String(computedExcess) : null);
           const takenQtyVal =
             m.balance_qty !== undefined && m.balance_qty !== null && Number(m.balance_qty) !== 0
               ? m.balance_qty
@@ -1158,7 +1161,6 @@ export default function ChallanPageView() {
       party_id: partyId,
       customer_name: selectedPartyName,
       customer_address: autoAddress,
-      mobile_number: partyDetails?.mobile || '',
       site_address: '',
       site_id: null,
     }));
@@ -1248,8 +1250,8 @@ export default function ChallanPageView() {
 
       const existingMatched = currentPartyId
         ? partyOptions.find(
-            (p) => String(p.id) === String(currentPartyId) && p.party_name.toLowerCase() === val.toLowerCase()
-          )
+          (p) => String(p.id) === String(currentPartyId) && p.party_name.toLowerCase() === val.toLowerCase()
+        )
         : null;
       const matched =
         existingMatched ||
@@ -1451,6 +1453,7 @@ export default function ChallanPageView() {
       const cNumber = String(item.challan_number ?? '').toLowerCase();
       const cName = (item.customer_name || '').toLowerCase();
       const vNum = (item.vehicle_no || '').toLowerCase();
+      const dName = (item.driver_name || '').toLowerCase();
       const sAddr = (item.site_address1 || '').toLowerCase();
       const sPlace = (item.place || '').toLowerCase();
       const pName = (item.party_name || '').toLowerCase();
@@ -1461,6 +1464,7 @@ export default function ChallanPageView() {
         cNumber.includes(q) ||
         cName.includes(q) ||
         vNum.includes(q) ||
+        dName.includes(q) ||
         sAddr.includes(q) ||
         sPlace.includes(q) ||
         pName.includes(q) ||
@@ -1693,7 +1697,7 @@ export default function ChallanPageView() {
           ? (depositNum % 1 === 0 ? String(depositNum) : depositNum.toFixed(2))
           : '';
 
-        // Automatically update Customer Name, Mobile Number, Customer Address, Site Address, and Advance Payment
+        // Automatically update Customer Name, Customer Address, Site Address, and Advance Payment
         selectedPartyIdRef.current = partyId ? Number(partyId) : null;
         customerNameValRef.current = partyName;
         setForm((prev) => ({
@@ -1701,7 +1705,6 @@ export default function ChallanPageView() {
           quotation_id: qNum,
           party_id: partyId ? Number(partyId) : null,
           customer_name: partyName,
-          mobile_number: partyMobile || '',
           customer_address: q.customer_address || (partyDetails ? formatCustomerAddress(partyDetails) : prev.customer_address || ''),
           site_address: qSiteAddr,
           site_id: qSiteId,
@@ -2076,6 +2079,7 @@ export default function ChallanPageView() {
         customer_address: form.customer_address ? form.customer_address.trim() : null,
         mobile_number: form.mobile_number ? form.mobile_number.trim() : null,
         vehicle_no: form.vehicle_no ? form.vehicle_no.trim() : null,
+        driver_name: form.driver_name ? form.driver_name.trim() : null,
         challan_number: parsedChallanNumber.valid ? parsedChallanNumber.value : null,
         labour: Boolean(form.labour),
         oil_cleaning: Boolean(form.oil_cleaning),
@@ -2084,13 +2088,13 @@ export default function ChallanPageView() {
         items: isReturn
           ? buildReturnPayloadItems(items)
           : items.map((it) => ({
-              material_id: Number(it.material_id),
-              qty: parseInt(it.qty, 10) || 0,
-              remarks: it.remarks ? it.remarks.trim() : null,
-              issue_date: form.date_and_time
-                ? toMySqlDateTime(it.issue_date || form.date_and_time)
-                : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
-            })),
+            material_id: Number(it.material_id),
+            qty: parseInt(it.qty, 10) || 0,
+            remarks: it.remarks ? it.remarks.trim() : null,
+            issue_date: form.date_and_time
+              ? toMySqlDateTime(it.issue_date || form.date_and_time)
+              : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
+          })),
       };
 
       const res = await fetch('/api/challans', {
@@ -2113,8 +2117,7 @@ export default function ChallanPageView() {
 
       setIsCreateOpen(false);
       showToast(
-        `${form.challan_type} Challan ${data.challan?.id} created successfully!${
-          payload.advance_payment > 0 ? ` (Advance payment of ${formatCurrency(payload.advance_payment)} recorded)` : ''
+        `${form.challan_type} Challan ${data.challan?.id} created successfully!${payload.advance_payment > 0 ? ` (Advance payment of ${formatCurrency(payload.advance_payment)} recorded)` : ''
         }`,
         'success'
       );
@@ -2172,6 +2175,7 @@ export default function ChallanPageView() {
           customer_address: c.customer_address || '',
           mobile_number: c.mobile_number || '',
           vehicle_no: c.vehicle_no || '',
+          driver_name: c.driver_name || '',
           challan_number:
             c.challan_number !== null && c.challan_number !== undefined ? String(c.challan_number) : '',
           labour: Boolean(c.labour),
@@ -2284,6 +2288,7 @@ export default function ChallanPageView() {
         customer_address: form.customer_address ? form.customer_address.trim() : null,
         mobile_number: form.mobile_number ? form.mobile_number.trim() : null,
         vehicle_no: form.vehicle_no ? form.vehicle_no.trim() : null,
+        driver_name: form.driver_name ? form.driver_name.trim() : null,
         challan_number: parsedChallanNumber.valid ? parsedChallanNumber.value : null,
         labour: Boolean(form.labour),
         oil_cleaning: Boolean(form.oil_cleaning),
@@ -2292,13 +2297,13 @@ export default function ChallanPageView() {
         items: isReturn
           ? buildReturnPayloadItems(items)
           : items.map((it) => ({
-              material_id: Number(it.material_id),
-              qty: parseInt(it.qty, 10) || 0,
-              remarks: it.remarks ? it.remarks.trim() : null,
-              issue_date: form.date_and_time
-                ? toMySqlDateTime(it.issue_date || form.date_and_time)
-                : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
-            })),
+            material_id: Number(it.material_id),
+            qty: parseInt(it.qty, 10) || 0,
+            remarks: it.remarks ? it.remarks.trim() : null,
+            issue_date: form.date_and_time
+              ? toMySqlDateTime(it.issue_date || form.date_and_time)
+              : (it.issue_date ? toMySqlDateTime(it.issue_date) : null),
+          })),
       };
 
       const res = await fetch(`/api/challans/${activeChallan.id}`, {
@@ -2327,6 +2332,47 @@ export default function ChallanPageView() {
       showToast('Network error while updating challan.', 'error');
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  // ==========================================
+  // ACTION: DOWNLOAD PDF (TAKEN CHALLANS)
+  // ==========================================
+  const handleDownloadPdf = async (challan) => {
+    const challanId = challan.id;
+    try {
+      setDownloadingId(challanId);
+      const res = await fetch(`/api/challans/${challanId}/pdf`);
+      if (!res.ok) {
+        const errData = await res.json().catch(() => null);
+        throw new Error(errData?.message || 'Failed to generate PDF.');
+      }
+
+      const blob = await res.blob();
+      const url = window.URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const fileIdentifier =
+        challan.challan_number !== null &&
+        challan.challan_number !== undefined &&
+        String(challan.challan_number).trim() !== ''
+          ? challan.challan_number
+          : challanId;
+      a.download =
+        challan.challan_type === 'Return'
+          ? `Return_Challan_${fileIdentifier}.pdf`
+          : `Challan_${fileIdentifier}.pdf`;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      window.URL.revokeObjectURL(url);
+
+      showToast(`Challan ${fileIdentifier} PDF downloaded successfully!`, 'success');
+    } catch (err) {
+      console.error('Error downloading challan PDF:', err);
+      showToast(err.message || 'Error downloading PDF.', 'error');
+    } finally {
+      setDownloadingId(null);
     }
   };
 
@@ -2518,6 +2564,7 @@ export default function ChallanPageView() {
                         <th>Customer Name</th>
                         <th>Site</th>
                         <th style={{ width: 130 }}>Vehicle Number</th>
+                        <th style={{ width: 150 }}>Driver Name</th>
                         <th style={{ textAlign: 'right', width: 150 }}>Advance Payment</th>
                         <th style={{ textAlign: 'right', width: 130 }}>Actions</th>
                       </tr>
@@ -2528,8 +2575,8 @@ export default function ChallanPageView() {
                           {/* Challan Number */}
                           <td>
                             {c.challan_number !== null &&
-                            c.challan_number !== undefined &&
-                            String(c.challan_number).trim() !== '' ? (
+                              c.challan_number !== undefined &&
+                              String(c.challan_number).trim() !== '' ? (
                               <span className="challan-number-badge">
                                 {c.challan_number}
                               </span>
@@ -2592,6 +2639,17 @@ export default function ChallanPageView() {
                             </span>
                           </td>
 
+                          {/* Driver Name */}
+                          <td>
+                            <span className="ps-info-text" style={{ fontWeight: 500 }}>
+                              {c.driver_name ? (
+                                c.driver_name
+                              ) : (
+                                <span className="text-muted">—</span>
+                              )}
+                            </span>
+                          </td>
+
                           {/* Advance Payment */}
                           <td style={{ textAlign: 'right' }}>
                             {c.challan_type === 'Return' ? (
@@ -2630,6 +2688,26 @@ export default function ChallanPageView() {
                                   <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                                   <circle cx="12" cy="12" r="3" />
                                 </svg>
+                              </button>
+
+                              <button
+                                type="button"
+                                className="um-action-btn pdf-btn"
+                                title={`Download PDF for Challan ${c.id}`}
+                                onClick={() => handleDownloadPdf(c)}
+                                disabled={downloadingId === c.id}
+                                id={`download-pdf-challan-${c.id}`}
+                                aria-label={`Download PDF Challan ${c.id}`}
+                              >
+                                {downloadingId === c.id ? (
+                                  <div className="spinner" style={{ width: 14, height: 14, borderWidth: 2 }} />
+                                ) : (
+                                  <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                    <polyline points="7 10 12 15 17 10" />
+                                    <line x1="12" y1="15" x2="12" y2="3" />
+                                  </svg>
+                                )}
                               </button>
 
                               {canEdit && (
@@ -2712,6 +2790,24 @@ export default function ChallanPageView() {
                                 <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z" />
                                 <circle cx="12" cy="12" r="3" />
                               </svg>
+                            </button>
+                            <button
+                              type="button"
+                              className="um-action-btn pdf-btn"
+                              title={`Download PDF for Challan ${c.id}`}
+                              onClick={() => handleDownloadPdf(c)}
+                              disabled={downloadingId === c.id}
+                              aria-label={`Download PDF Challan ${c.id}`}
+                            >
+                              {downloadingId === c.id ? (
+                                <div className="spinner" style={{ width: 13, height: 13, borderWidth: 2 }} />
+                              ) : (
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                                  <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
+                                  <polyline points="7 10 12 15 17 10" />
+                                  <line x1="12" y1="15" x2="12" y2="3" />
+                                </svg>
+                              )}
                             </button>
                             {canEdit && (
                               <button
@@ -2882,26 +2978,39 @@ export default function ChallanPageView() {
                 >
                   {/* Challan Number */}
                   <div className="um-form-group" style={{ marginBottom: 0 }}>
-                    <label className="um-form-label" style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                    <label
+                      className="um-form-label"
+                      htmlFor="challan-number-input"
+                      style={{ fontSize: '0.8rem', color: '#64748b' }}
+                    >
                       Challan Number
-                      <span className="optional-badge">
-                        {isEditOpen ? 'Assigned' : 'Auto-generated'}
-                      </span>
+                      <span className="optional-badge">Optional</span>
                     </label>
                     <input
-                      type="text"
-                      className="um-form-input no-icon"
-                      value={isEditOpen ? form.id : 'Auto-generated'}
-                      readOnly
-                      disabled
-                      style={{
-                        background: '#ffffff',
-                        color: '#0369a1',
-                        height: 38,
-                        fontSize: '0.9rem',
-                        fontWeight: 700,
+                      id="challan-number-input"
+                      type="number"
+                      step="1"
+                      min="0"
+                      className={`um-form-input no-icon ${formErrors.challan_number ? 'has-error' : ''}`}
+                      placeholder="Enter challan number..."
+                      value={form.challan_number}
+                      onKeyDown={(e) => {
+                        if (['.', 'e', 'E', '+', '-'].includes(e.key)) {
+                          e.preventDefault();
+                        }
                       }}
+                      onChange={(e) => {
+                        const digitsOnly = e.target.value.replace(/[^0-9]/g, '');
+                        setForm((prev) => ({ ...prev, challan_number: digitsOnly }));
+                        if (formErrors.challan_number) {
+                          setFormErrors((prev) => ({ ...prev, challan_number: null }));
+                        }
+                      }}
+                      style={{ background: '#ffffff', height: 38, fontSize: '0.88rem' }}
                     />
+                    {formErrors.challan_number && (
+                      <span className="um-input-error">{formErrors.challan_number}</span>
+                    )}
                   </div>
 
                   {/* Date & Time */}
@@ -2955,1266 +3064,1007 @@ export default function ChallanPageView() {
                   </div>
                 </div>
 
-                    {/* Row 1: Customer Name (Searchable Combobox) & Quotation Number (Optional) */}
-                    <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 14 }}>
-                      {/* Customer Name Combobox */}
-                      <div className="um-form-group combobox-container" ref={comboboxRef} style={{ position: 'relative' }}>
-                        <label className="um-form-label" htmlFor="challan-customer-name-input">
-                          Customer Name
-                          <span className="required-badge">* Required</span>
-                          {partiesLoading && (
-                            <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <div className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                              Loading parties...
-                            </span>
-                          )}
-                        </label>
+                {/* Row 1: Customer Name (Searchable Combobox) & Customer Address (Read-only) */}
+                <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 0, alignItems: 'start' }}>
+                  {/* Customer Name Combobox */}
+                  <div className="um-form-group combobox-container" ref={comboboxRef} style={{ position: 'relative' }}>
+                    <label className="um-form-label" htmlFor="challan-customer-name-input">
+                      Customer Name
+                      <span className="required-badge">* Required</span>
+                      {partiesLoading && (
+                        <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                          <div className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
+                          Loading parties...
+                        </span>
+                      )}
+                    </label>
 
-                        <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
-                          <input
-                            id="challan-customer-name-input"
-                            type="text"
-                            role="combobox"
-                            aria-autocomplete="list"
-                            aria-expanded={comboboxOpen}
-                            aria-haspopup="listbox"
-                            autoComplete="off"
-                            className={`um-form-input no-icon ${formErrors.customer_name ? 'has-error' : ''}`}
-                            style={{
-                              paddingRight: form.customer_name ? '60px' : '36px',
-                            }}
-                            placeholder={partiesLoading ? "Loading parties..." : "Search or select customer party..."}
-                            value={form.customer_name}
-                            onChange={handleCustomerNameChange}
-                            onFocus={() => {
+                    <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
+                      <input
+                        id="challan-customer-name-input"
+                        type="text"
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={comboboxOpen}
+                        aria-haspopup="listbox"
+                        autoComplete="off"
+                        className={`um-form-input no-icon ${formErrors.customer_name ? 'has-error' : ''}`}
+                        style={{
+                          paddingRight: form.customer_name ? '60px' : '36px',
+                        }}
+                        placeholder={partiesLoading ? "Loading parties..." : "Search or select customer party..."}
+                        value={form.customer_name}
+                        onChange={handleCustomerNameChange}
+                        onFocus={() => {
+                          setComboboxOpen(true);
+                          setHighlightedIndex(-1);
+                        }}
+                        onBlur={handleCustomerNameBlur}
+                        onKeyDown={handleCustomerNameKeyDown}
+                        required
+                      />
+
+                      <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
+                        {form.customer_name && (
+                          <button
+                            type="button"
+                            className="combobox-clear-btn"
+                            title="Clear selection"
+                            aria-label="Clear selection"
+                            onMouseDown={(e) => {
+                              e.preventDefault();
+                              selectedPartyIdRef.current = null;
+                              customerNameValRef.current = '';
+                              setForm((prev) => ({
+                                ...prev,
+                                party_id: null,
+                                customer_name: '',
+                                customer_address: '',
+                                mobile_number: '',
+                                site_address: '',
+                                site_id: null,
+                              }));
+                              setSitesList([]);
+                              if (form.challan_type === 'Return') {
+                                setItems([]);
+                                setReturnableMaterialsError(null);
+                              }
                               setComboboxOpen(true);
                               setHighlightedIndex(-1);
                             }}
-                            onBlur={handleCustomerNameBlur}
-                            onKeyDown={handleCustomerNameKeyDown}
-                            required
-                          />
-
-                          <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            {form.customer_name && (
-                              <button
-                                type="button"
-                                className="combobox-clear-btn"
-                                title="Clear selection"
-                                aria-label="Clear selection"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  selectedPartyIdRef.current = null;
-                                  customerNameValRef.current = '';
-                                  setForm((prev) => ({
-                                    ...prev,
-                                    party_id: null,
-                                    customer_name: '',
-                                    customer_address: '',
-                                    mobile_number: '',
-                                    site_address: '',
-                                    site_id: null,
-                                  }));
-                                  setSitesList([]);
-                                  if (form.challan_type === 'Return') {
-                                    setItems([]);
-                                    setReturnableMaterialsError(null);
-                                  }
-                                  setComboboxOpen(true);
-                                  setHighlightedIndex(-1);
-                                }}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  cursor: 'pointer',
-                                  padding: '4px',
-                                  color: '#94a3b8',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  borderRadius: '4px',
-                                }}
-                              >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <line x1="18" y1="6" x2="6" y2="18" />
-                                  <line x1="6" y1="6" x2="18" y2="18" />
-                                </svg>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              className="combobox-toggle-btn"
-                              title={comboboxOpen ? "Close list" : "Open party list"}
-                              aria-label={comboboxOpen ? "Close list" : "Open party list"}
-                              tabIndex={-1}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                setComboboxOpen((prev) => !prev);
-                              }}
-                              style={{
-                                background: 'transparent',
-                                border: 'none',
-                                cursor: 'pointer',
-                                padding: '4px',
-                                color: '#64748b',
-                                display: 'flex',
-                                alignItems: 'center',
-                                borderRadius: '4px',
-                              }}
-                            >
-                              <svg
-                                width="16"
-                                height="16"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                style={{
-                                  transform: comboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                  transition: 'transform 0.15s ease',
-                                }}
-                              >
-                                <polyline points="6 9 12 15 18 9" />
-                              </svg>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Dropdown Options List */}
-                        {comboboxOpen && (
-                          <div
-                            className="combobox-dropdown-menu"
-                            role="listbox"
                             style={{
-                              position: 'absolute',
-                              top: 'calc(100% + 4px)',
-                              left: 0,
-                              right: 0,
-                              background: '#ffffff',
-                              borderRadius: '8px',
-                              border: '1.5px solid #cbd5e1',
-                              boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-                              zIndex: 1050,
-                              maxHeight: '220px',
-                              overflowY: 'auto',
-                              padding: '4px 0',
+                              background: 'transparent',
+                              border: 'none',
+                              cursor: 'pointer',
+                              padding: '4px',
+                              color: '#94a3b8',
+                              display: 'flex',
+                              alignItems: 'center',
+                              borderRadius: '4px',
                             }}
                           >
-                            {filteredPartyOptions.length > 0 ? (
-                              filteredPartyOptions.map((party, idx) => {
-                                const partyName = party.party_name;
-                                const isSelected = form.party_id
-                                  ? String(form.party_id) === String(party.id)
-                                  : form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
-                                const isHighlighted = idx === highlightedIndex;
-                                const isDuplicate = duplicatePartyNames.has(partyName.toLowerCase());
-                                const duplicateHint = isDuplicate
-                                  ? [party.place, party.mobile].filter(Boolean).join(' • ') || `ID #${party.id}`
-                                  : '';
-
-                                return (
-                                  <div
-                                    key={party.id || `${partyName}-${idx}`}
-                                    role="option"
-                                    aria-selected={isSelected}
-                                    onMouseDown={(e) => {
-                                      e.preventDefault();
-                                      handleSelectParty(party);
-                                    }}
-                                    onMouseEnter={() => setHighlightedIndex(idx)}
-                                    style={{
-                                      padding: '8px 14px',
-                                      fontSize: '0.88rem',
-                                      color: isSelected ? '#1d4ed8' : '#1e293b',
-                                      fontWeight: isSelected ? 600 : 400,
-                                      background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
-                                      cursor: 'pointer',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                      gap: 8,
-                                      transition: 'background 0.1s ease',
-                                    }}
-                                  >
-                                    <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                                      <span>{partyName}</span>
-                                      {duplicateHint && (
-                                        <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 400 }}>
-                                          ({duplicateHint})
-                                        </span>
-                                      )}
-                                    </span>
-                                    {isSelected && (
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                    )}
-                                  </div>
-                                );
-                              })
-                            ) : (
-                              <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                                {partyOptions.length === 0 && !partiesLoading ? (
-                                  <span>No parties available in database. Please create a party first.</span>
-                                ) : (
-                                  <>
-                                    <span style={{ display: 'block', fontWeight: 600, color: '#e11d48', marginBottom: 2 }}>
-                                      No matching party found
-                                    </span>
-                                    <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
-                                      Custom customer names are not allowed. Please select an existing party.
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            )}
-                          </div>
+                            <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                              <line x1="18" y1="6" x2="6" y2="18" />
+                              <line x1="6" y1="6" x2="18" y2="18" />
+                            </svg>
+                          </button>
                         )}
 
-                        {formErrors.customer_name && (
-                          <span className="um-input-error">{formErrors.customer_name}</span>
-                        )}
-                      </div>
-
-                      {/* Quotation Number Combobox (Optional) */}
-                      <div className="um-form-group combobox-container" ref={quotationComboboxRef} style={{ position: 'relative' }}>
-                        <label
-                          className="um-form-label"
-                          htmlFor="challan-quotation-number-input"
+                        <button
+                          type="button"
+                          className="combobox-toggle-btn"
+                          title={comboboxOpen ? "Close list" : "Open party list"}
+                          aria-label={comboboxOpen ? "Close list" : "Open party list"}
+                          tabIndex={-1}
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setComboboxOpen((prev) => !prev);
+                          }}
                           style={{
-                            color: (isEditOpen || form.challan_type === 'Return') ? '#64748b' : undefined,
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            padding: '4px',
+                            color: '#64748b',
+                            display: 'flex',
+                            alignItems: 'center',
+                            borderRadius: '4px',
                           }}
                         >
-                          Quotation Number
-                          <span
-                            className="optional-badge"
+                          <svg
+                            width="16"
+                            height="16"
+                            viewBox="0 0 24 24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeLinejoin="round"
                             style={{
-                              opacity: (isEditOpen || form.challan_type === 'Return') ? 0.7 : 1,
+                              transform: comboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                              transition: 'transform 0.15s ease',
                             }}
                           >
-                            {isEditOpen ? (form.quotation_id ? 'Assigned' : 'None') : (form.challan_type === 'Return' ? 'Disabled' : 'Optional')}
-                          </span>
-                          {quotationFetching && (
-                            <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                              <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                              Fetching quotation items...
-                            </span>
-                          )}
-                        </label>
+                            <polyline points="6 9 12 15 18 9" />
+                          </svg>
+                        </button>
+                      </div>
+                    </div>
 
-                        <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
-                          <input
-                            id="challan-quotation-number-input"
-                            type="text"
-                            role="combobox"
-                            aria-autocomplete="list"
-                            aria-expanded={!isEditOpen && form.challan_type !== 'Return' && quotationComboboxOpen}
-                            aria-haspopup="listbox"
-                            autoComplete="off"
-                            className="um-form-input no-icon"
-                            style={{
-                              paddingRight: !isEditOpen && form.challan_type !== 'Return' && (form.quotation_id || quotationSearch) ? '60px' : '36px',
-                              background: (isEditOpen || form.challan_type === 'Return') ? '#f8fafc' : '#ffffff',
-                              cursor: (isEditOpen || form.challan_type === 'Return') ? 'not-allowed' : (quotationFetching ? 'not-allowed' : 'text'),
-                              color: isEditOpen ? (form.quotation_id ? '#0369a1' : '#64748b') : (form.challan_type === 'Return' ? '#94a3b8' : undefined),
-                              fontWeight: isEditOpen && form.quotation_id ? 600 : undefined,
-                              borderColor: (isEditOpen || form.challan_type === 'Return') ? '#e2e8f0' : undefined,
-                            }}
-                            placeholder={
-                              isEditOpen
-                                ? (form.quotation_id ? "" : "None (Standalone Challan)")
-                                : (form.challan_type === 'Return'
-                                    ? "Not applicable for Return Challan"
-                                    : (quotationFetching ? "Fetching quotation..." : "Search quotation number or customer (or None)..."))
-                            }
-                            value={form.challan_type === 'Return' ? '' : quotationSearch}
-                            onChange={handleQuotationSearchChange}
-                            onFocus={() => {
-                              if (isEditOpen || form.challan_type === 'Return') return;
-                              setQuotationComboboxOpen(true);
-                              setQuotationHighlightedIndex(-1);
-                            }}
-                            onBlur={handleQuotationBlur}
-                            onKeyDown={handleQuotationKeyDown}
-                            disabled={isEditOpen || form.challan_type === 'Return' || quotationFetching}
-                          />
+                    {/* Dropdown Options List */}
+                    {comboboxOpen && (
+                      <div
+                        className="combobox-dropdown-menu"
+                        role="listbox"
+                        style={{
+                          position: 'absolute',
+                          top: 'calc(100% + 4px)',
+                          left: 0,
+                          right: 0,
+                          background: '#ffffff',
+                          borderRadius: '8px',
+                          border: '1.5px solid #cbd5e1',
+                          boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
+                          zIndex: 1050,
+                          maxHeight: '220px',
+                          overflowY: 'auto',
+                          padding: '4px 0',
+                        }}
+                      >
+                        {filteredPartyOptions.length > 0 ? (
+                          filteredPartyOptions.map((party, idx) => {
+                            const partyName = party.party_name;
+                            const isSelected = form.party_id
+                              ? String(form.party_id) === String(party.id)
+                              : form.customer_name?.trim().toLowerCase() === partyName.toLowerCase();
+                            const isHighlighted = idx === highlightedIndex;
+                            const isDuplicate = duplicatePartyNames.has(partyName.toLowerCase());
+                            const duplicateHint = isDuplicate
+                              ? [party.place, party.mobile].filter(Boolean).join(' • ') || `ID #${party.id}`
+                              : '';
 
-                          <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                            {!isEditOpen && form.challan_type !== 'Return' && (form.quotation_id || quotationSearch) && !quotationFetching && (
-                              <button
-                                type="button"
-                                className="combobox-clear-btn"
-                                title="Clear quotation selection (switch to None)"
-                                aria-label="Clear quotation selection"
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  handleSelectQuotationOption('');
-                                  setQuotationComboboxOpen(true);
-                                  setQuotationHighlightedIndex(0);
-                                }}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  cursor: 'pointer',
-                                  padding: '4px',
-                                  color: '#94a3b8',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  borderRadius: '4px',
-                                }}
-                              >
-                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                  <line x1="18" y1="6" x2="6" y2="18" />
-                                  <line x1="6" y1="6" x2="18" y2="18" />
-                                </svg>
-                              </button>
-                            )}
-
-                            <button
-                              type="button"
-                              className="combobox-toggle-btn"
-                              title={
-                                isEditOpen
-                                  ? "Quotation Number cannot be changed after Challan creation"
-                                  : (form.challan_type === 'Return'
-                                      ? "Disabled for Return Challan"
-                                      : (quotationComboboxOpen ? "Close list" : "Open quotation list"))
-                              }
-                              aria-label={
-                                isEditOpen
-                                  ? "Quotation Number cannot be changed after Challan creation"
-                                  : (form.challan_type === 'Return'
-                                      ? "Disabled for Return Challan"
-                                      : (quotationComboboxOpen ? "Close list" : "Open quotation list"))
-                              }
-                              tabIndex={-1}
-                              disabled={isEditOpen || form.challan_type === 'Return' || quotationFetching}
-                              onMouseDown={(e) => {
-                                e.preventDefault();
-                                if (!isEditOpen && form.challan_type !== 'Return' && !quotationFetching) {
-                                  setQuotationComboboxOpen((prev) => !prev);
-                                }
-                              }}
-                              style={{
-                                background: 'transparent',
-                                border: 'none',
-                                cursor: (isEditOpen || form.challan_type === 'Return' || quotationFetching) ? 'not-allowed' : 'pointer',
-                                opacity: (isEditOpen || form.challan_type === 'Return') ? 0.45 : 1,
-                                padding: '4px',
-                                color: (isEditOpen || form.challan_type === 'Return') ? '#94a3b8' : '#64748b',
-                                display: 'flex',
-                                alignItems: 'center',
-                                borderRadius: '4px',
-                              }}
-                            >
-                              <svg
-                                width="16"
-                                height="16"
-                                viewBox="0 0 24 24"
-                                fill="none"
-                                stroke="currentColor"
-                                strokeWidth="2"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                style={{
-                                  transform: !isEditOpen && form.challan_type !== 'Return' && quotationComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                  transition: 'transform 0.15s ease',
-                                }}
-                              >
-                                <polyline points="6 9 12 15 18 9" />
-                              </svg>
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Dropdown Options List */}
-                        {!isEditOpen && form.challan_type !== 'Return' && quotationComboboxOpen && (
-                          <div
-                            className="combobox-dropdown-menu"
-                            role="listbox"
-                            style={{
-                              position: 'absolute',
-                              top: 'calc(100% + 4px)',
-                              left: 0,
-                              right: 0,
-                              background: '#ffffff',
-                              borderRadius: '8px',
-                              border: '1.5px solid #cbd5e1',
-                              boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-                              zIndex: 1050,
-                              maxHeight: '220px',
-                              overflowY: 'auto',
-                              padding: '4px 0',
-                            }}
-                          >
-                            {/* Option: None */}
-                            {(!quotationSearch.trim() || 'none'.includes(quotationSearch.trim().toLowerCase())) && (
+                            return (
                               <div
+                                key={party.id || `${partyName}-${idx}`}
                                 role="option"
-                                aria-selected={!form.quotation_id}
+                                aria-selected={isSelected}
                                 onMouseDown={(e) => {
                                   e.preventDefault();
-                                  handleSelectQuotationOption('');
+                                  handleSelectParty(party);
                                 }}
-                                onMouseEnter={() => setQuotationHighlightedIndex(0)}
+                                onMouseEnter={() => setHighlightedIndex(idx)}
                                 style={{
                                   padding: '8px 14px',
-                                  fontSize: '0.86rem',
-                                  color: !form.quotation_id ? '#1d4ed8' : '#334155',
-                                  fontWeight: !form.quotation_id ? 600 : 400,
-                                  background: quotationHighlightedIndex === 0 ? '#f1f5f9' : !form.quotation_id ? '#eff6ff' : 'transparent',
+                                  fontSize: '0.88rem',
+                                  color: isSelected ? '#1d4ed8' : '#1e293b',
+                                  fontWeight: isSelected ? 600 : 400,
+                                  background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
                                   cursor: 'pointer',
                                   display: 'flex',
                                   alignItems: 'center',
                                   justifyContent: 'space-between',
-                                  borderBottom: '1px solid #f1f5f9',
+                                  gap: 8,
+                                  transition: 'background 0.1s ease',
                                 }}
                               >
-                                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                                  <span style={{ fontWeight: 600 }}>None</span>
-                                  <span style={{ fontSize: '0.78rem', color: '#94a3b8' }}>(Standalone Challan)</span>
-                                </div>
-                                {!form.quotation_id && (
-                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                <span style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                                  <span>{partyName}</span>
+                                  {duplicateHint && (
+                                    <span style={{ fontSize: '0.75rem', color: '#64748b', fontWeight: 400 }}>
+                                      ({duplicateHint})
+                                    </span>
+                                  )}
+                                </span>
+                                {isSelected && (
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
                                     <polyline points="20 6 9 17 4 12" />
                                   </svg>
                                 )}
                               </div>
-                            )}
-
-                            {/* Filtered Quotations */}
-                            {filteredQuotations.length > 0 ? (
-                              filteredQuotations.map((q, idx) => {
-                                const isSelected = String(form.quotation_id) === String(q.id);
-                                const showNone = !quotationSearch.trim() || 'none'.includes(quotationSearch.trim().toLowerCase());
-                                const itemIndex = showNone ? idx + 1 : idx;
-                                const isHighlighted = itemIndex === quotationHighlightedIndex;
-
-                                return (
-                                  <div
-                                    key={q.id}
-                                    role="option"
-                                    aria-selected={isSelected}
-                                    onMouseDown={(e) => {
-                                      e.preventDefault();
-                                      handleSelectQuotationOption(String(q.id));
-                                    }}
-                                    onMouseEnter={() => setQuotationHighlightedIndex(itemIndex)}
-                                    style={{
-                                      padding: '8px 14px',
-                                      fontSize: '0.86rem',
-                                      color: isSelected ? '#1d4ed8' : '#1e293b',
-                                      fontWeight: isSelected ? 600 : 400,
-                                      background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
-                                      cursor: 'pointer',
-                                      display: 'flex',
-                                      alignItems: 'center',
-                                      justifyContent: 'space-between',
-                                    }}
-                                  >
-                                    <div>
-                                      <span style={{ fontWeight: 600, color: '#0f172a' }}>{q.id}</span>
-                                      <span style={{ color: '#475569', marginLeft: 6 }}>— {q.customer_name}</span>
-                                      {q.project_name && (
-                                        <span style={{ color: '#64748b', fontSize: '0.8rem', marginLeft: 6 }}>
-                                          ({q.project_name})
-                                        </span>
-                                      )}
-                                    </div>
-                                    {isSelected && (
-                                      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                                        <polyline points="20 6 9 17 4 12" />
-                                      </svg>
-                                    )}
-                                  </div>
-                                );
-                              })
+                            );
+                          })
+                        ) : (
+                          <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
+                            {partyOptions.length === 0 && !partiesLoading ? (
+                              <span>No parties available in database. Please create a party first.</span>
                             ) : (
-                              (!quotationSearch.trim() || !'none'.includes(quotationSearch.trim().toLowerCase())) && (
-                                <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                                  No matching quotations found
-                                </div>
-                              )
+                              <>
+                                <span style={{ display: 'block', fontWeight: 600, color: '#e11d48', marginBottom: 2 }}>
+                                  No matching party found
+                                </span>
+                                <span style={{ fontSize: '0.78rem', color: '#64748b' }}>
+                                  Custom customer names are not allowed. Please select an existing party.
+                                </span>
+                              </>
                             )}
                           </div>
                         )}
                       </div>
-                    </div>
+                    )}
 
-                    {/* Row 2: Customer Address & Mobile Number */}
-                    <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 14 }}>
-                      {/* Customer Address */}
-                      <div className="um-form-group">
-                        <label className="um-form-label">
-                          Customer Address
-                          <span className="optional-badge">Read-only</span>
-                        </label>
-                        <textarea
-                          className="um-form-input no-icon"
-                          style={{
-                            height: 68,
-                            padding: '8px 12px',
-                            resize: 'none',
-                            backgroundColor: '#f8fafc',
-                            color: '#475569',
-                            cursor: 'default',
+                    {formErrors.customer_name && (
+                      <span className="um-input-error">{formErrors.customer_name}</span>
+                    )}
+                  </div>
+
+                  {/* Customer Address */}
+                  <div className="um-form-group" style={{ marginBottom: 0 }}>
+                    <label className="um-form-label">
+                      Customer Address
+                      <span className="optional-badge">Read-only</span>
+                    </label>
+                    <textarea
+                      className="um-form-input no-icon"
+                      style={{
+                        height: 68,
+                        padding: '8px 12px',
+                        resize: 'none',
+                        backgroundColor: '#f8fafc',
+                        color: '#475569',
+                        cursor: 'default',
+                      }}
+                      placeholder="Customer office / billing address..."
+                      value={form.customer_address}
+                      readOnly
+                    />
+                  </div>
+                </div>
+
+                {/* Row 2: Site Address (Full Width) */}
+                <div className="um-form-group combobox-container" ref={siteComboboxRef} style={{ position: 'relative', marginBottom: 4 }}>
+                  <label className="um-form-label" htmlFor="challan-site-address-input">
+                    Site Address
+                    {form.challan_type === 'Return' ? (
+                      <span className="optional-badge">Optional</span>
+                    ) : (
+                      <span className="required-badge">* Required</span>
+                    )}
+                    {sitesLoading && (
+                      <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                        <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
+                        Loading sites...
+                      </span>
+                    )}
+                  </label>
+
+                  <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
+                    <input
+                      id="challan-site-address-input"
+                      type="text"
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={siteComboboxOpen}
+                      aria-haspopup="listbox"
+                      autoComplete="off"
+                      className={`um-form-input no-icon ${formErrors.site_address ? 'has-error' : ''}`}
+                      style={{
+                        paddingRight: form.site_address ? '60px' : '36px',
+                      }}
+                      title={form.site_address || ''}
+                      placeholder={
+                        !form.customer_name
+                          ? "Select customer name first..."
+                          : sitesLoading
+                            ? "Loading sites..."
+                            : sitesList.length === 0
+                              ? "No sites available for this customer"
+                              : "Search or select site address..."
+                      }
+                      value={form.site_address}
+                      onChange={handleSiteAddressChange}
+                      onFocus={() => {
+                        setSiteComboboxOpen(true);
+                        setSiteHighlightedIndex(-1);
+                      }}
+                      onBlur={handleSiteAddressBlur}
+                      onKeyDown={handleSiteAddressKeyDown}
+                    />
+
+                    <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
+                      {form.site_address && (
+                        <button
+                          type="button"
+                          className="combobox-clear-btn"
+                          title="Clear site address"
+                          aria-label="Clear site address"
+                          onMouseDown={(e) => {
+                            e.preventDefault();
+                            setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
+                            setSiteComboboxOpen(true);
+                            setSiteHighlightedIndex(-1);
+                            if (form.challan_type === 'Return') {
+                              fetchReturnableMaterials(
+                                { partyId: form.party_id, customerName: form.customer_name },
+                                isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+                                isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+                              );
+                            }
                           }}
-                          placeholder="Customer office / billing address..."
-                          value={form.customer_address}
-                          readOnly
-                        />
-                      </div>
+                          onClick={(e) => {
+                            e.preventDefault();
+                            setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
+                            setSiteComboboxOpen(true);
+                            setSiteHighlightedIndex(-1);
+                            if (form.challan_type === 'Return') {
+                              fetchReturnableMaterials(
+                                { partyId: form.party_id, customerName: form.customer_name },
+                                isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
+                                isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
+                              );
+                            }
+                          }}
+                          style={{
+                            background: 'transparent',
+                            border: 'none',
+                            cursor: 'pointer',
+                            padding: '4px',
+                            color: '#94a3b8',
+                            display: 'flex',
+                            alignItems: 'center',
+                            borderRadius: '4px',
+                          }}
+                        >
+                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                            <line x1="18" y1="6" x2="6" y2="18" />
+                            <line x1="6" y1="6" x2="18" y2="18" />
+                          </svg>
+                        </button>
+                      )}
 
-                      {/* Mobile Number */}
-                      <div className="um-form-group">
-                        <label className="um-form-label">
-                          Mobile Number
-                          <span className="optional-badge">Optional</span>
-                        </label>
-                        <input
-                          type="text"
-                          className="um-form-input no-icon"
-                          placeholder="e.g. 9876543210"
-                          value={form.mobile_number}
-                          onChange={(e) => setForm({ ...form, mobile_number: e.target.value })}
-                          maxLength={15}
-                        />
-                      </div>
+                      <button
+                        type="button"
+                        className="combobox-toggle-btn"
+                        title={siteComboboxOpen ? "Close list" : "Open site list"}
+                        aria-label={siteComboboxOpen ? "Close list" : "Open site list"}
+                        tabIndex={-1}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          setSiteComboboxOpen((prev) => !prev);
+                        }}
+                        style={{
+                          background: 'transparent',
+                          border: 'none',
+                          cursor: 'pointer',
+                          padding: '4px',
+                          color: '#64748b',
+                          display: 'flex',
+                          alignItems: 'center',
+                          borderRadius: '4px',
+                        }}
+                      >
+                        <svg
+                          width="16"
+                          height="16"
+                          viewBox="0 0 24 24"
+                          fill="none"
+                          stroke="currentColor"
+                          strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeLinejoin="round"
+                          style={{
+                            transform: siteComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
+                            transition: 'transform 0.15s ease',
+                          }}
+                        >
+                          <polyline points="6 9 12 15 18 9" />
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Dropdown Options List */}
+                  {siteComboboxOpen && (
+                    <div
+                      className="combobox-dropdown-menu"
+                      role="listbox"
+                      style={{
+                        position: 'absolute',
+                        top: 'calc(100% + 4px)',
+                        left: 0,
+                        right: 0,
+                        background: '#ffffff',
+                        borderRadius: '8px',
+                        border: '1.5px solid #cbd5e1',
+                        boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
+                        zIndex: 1050,
+                        maxHeight: '220px',
+                        overflowY: 'auto',
+                        padding: '4px 0',
+                      }}
+                    >
+                      {filteredSiteAddresses.length > 0 ? (
+                        filteredSiteAddresses.map((siteItem, idx) => {
+                          const isSelected = form.site_address?.trim() === siteItem.formattedAddress;
+                          const isHighlighted = idx === siteHighlightedIndex;
+
+                          return (
+                            <div
+                              key={siteItem.id || idx}
+                              role="option"
+                              aria-selected={isSelected}
+                              onMouseDown={(e) => {
+                                e.preventDefault();
+                                handleSelectSiteAddress(siteItem);
+                              }}
+                              onMouseEnter={() => setSiteHighlightedIndex(idx)}
+                              style={{
+                                padding: '8px 14px',
+                                fontSize: '0.86rem',
+                                color: isSelected ? '#1d4ed8' : '#1e293b',
+                                fontWeight: isSelected ? 600 : 400,
+                                background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
+                                cursor: 'pointer',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                gap: 8,
+                                transition: 'background 0.1s ease',
+                                lineHeight: 1.35,
+                              }}
+                            >
+                              <span style={{ wordBreak: 'break-word' }}>{siteItem.formattedAddress}</span>
+                              {isSelected && (
+                                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
+                                  <polyline points="20 6 9 17 4 12" />
+                                </svg>
+                              )}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
+                          {!form.customer_name ? (
+                            <span>Please select a Customer Name first to view sites.</span>
+                          ) : sitesLoading ? (
+                            <span>Loading site addresses...</span>
+                          ) : sitesList.length === 0 ? (
+                            <span>No sites registered for this customer. You can add sites in the Sites page.</span>
+                          ) : (
+                            <span>No matching site address found.</span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  {formErrors.site_address && (
+                    <span className="um-input-error">{formErrors.site_address}</span>
+                  )}
+                </div>
+
+                {/* Row 3: Driver & Vehicle Details */}
+                <div style={{ marginBottom: 5 }}>
+                  <div style={{ fontSize: '0.95rem', fontWeight: 700, color: '#0f172a', marginBottom: 10 }}>
+                    Driver &amp; Vehicle Details
+                  </div>
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr)',
+                      gap: 14,
+                    }}
+                  >
+                    {/* Driver Name */}
+                    <div className="um-form-group" style={{ marginBottom: 0 }}>
+                      <label className="um-form-label" htmlFor="challan-driver-name-input">
+                        Driver Name
+                        <span className="optional-badge">Optional</span>
+                      </label>
+                      <input
+                        id="challan-driver-name-input"
+                        type="text"
+                        className="um-form-input no-icon"
+                        placeholder="Enter driver name..."
+                        value={form.driver_name}
+                        onChange={(e) => setForm({ ...form, driver_name: e.target.value })}
+                        maxLength={255}
+                      />
                     </div>
 
-                    {/* Row 3: Site Address, Vehicle Number & Challan Number */}
-                    <div className="um-form-grid-2" style={{ gap: 14, marginBottom: 18 }}>
-                      {/* Site Address Combobox (Directly Below Customer Address) */}
-                      <div className="um-form-group combobox-container" ref={siteComboboxRef} style={{ position: 'relative' }}>
-                        <label className="um-form-label" htmlFor="challan-site-address-input">
-                          Site Address
-                          {form.challan_type === 'Return' ? (
-                            <span className="optional-badge">Optional</span>
-                          ) : (
-                            <span className="required-badge">* Required</span>
+                    {/* Vehicle Number */}
+                    <div className="um-form-group" style={{ marginBottom: 0 }}>
+                      <label className="um-form-label" htmlFor="challan-vehicle-no-input">
+                        Vehicle Number
+                        <span className="optional-badge">Optional</span>
+                      </label>
+                      <input
+                        id="challan-vehicle-no-input"
+                        type="text"
+                        className="um-form-input no-icon"
+                        placeholder=""
+                        value={form.vehicle_no}
+                        onChange={(e) => setForm({ ...form, vehicle_no: e.target.value })}
+                        maxLength={30}
+                      />
+                    </div>
+
+                    {/* Mobile Number */}
+                    <div className="um-form-group" style={{ marginBottom: 0 }}>
+                      <label className="um-form-label" htmlFor="challan-mobile-no-input">
+                        Mobile Number
+                        <span className="optional-badge">Optional</span>
+                      </label>
+                      <input
+                        id="challan-mobile-no-input"
+                        type="text"
+                        className="um-form-input no-icon"
+                        placeholder="e.g. 9876543210"
+                        value={form.mobile_number}
+                        onChange={(e) => setForm({ ...form, mobile_number: e.target.value })}
+                        maxLength={15}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Material Items Section: Return Mode vs Taken Mode */}
+                {form.challan_type === 'Return' ? (
+                  <div className="quotation-items-container" style={{ marginBottom: 18, flexShrink: 0 }}>
+                    <div className="quotation-items-header">
+                      <div className="quotation-items-title">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polyline points="9 14 4 9 9 4" />
+                          <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
+                        </svg>
+                        <span>Return Material Items {items.length > 0 ? `(${items.length})` : ''}</span>
+                      </div>
+
+                      {returnableMaterialsLoading && (
+                        <span style={{ fontSize: '0.78rem', color: '#0284c7', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                          <div className="spinner spinner-primary" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
+                          Retrieving previous challans & calculating balance...
+                        </span>
+                      )}
+                    </div>
+
+                    {formErrors.items && (
+                      <div style={{ padding: '8px 14px', background: '#fef2f2', borderBottom: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.82rem', fontWeight: 500 }}>
+                        {formErrors.items}
+                      </div>
+                    )}
+
+                    <div className="quotation-items-table-wrap" style={{ minHeight: '140px', overflowX: 'auto', overflowY: 'auto', maxHeight: '420px', width: '100%' }}>
+                      {!form.customer_name?.trim() ? (
+                        <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+                          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ margin: '0 auto 10px', display: 'block' }}>
+                            <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
+                            <circle cx="12" cy="7" r="4" />
+                          </svg>
+                          <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>Select a Customer Name to Load Returnable Materials</div>
+                          <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                            Historical Taken and Return challans for the selected customer will be retrieved automatically to compute outstanding balances.
+                          </div>
+                        </div>
+                      ) : returnableMaterialsLoading ? (
+                        <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+                          <div className="spinner spinner-primary" style={{ margin: '0 auto 10px', width: 24, height: 24 }} />
+                          <div style={{ fontWeight: 600, color: '#334155' }}>Retrieving historical challans...</div>
+                          <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: 4 }}>Calculating material balances (Total Taken - Total Returned).</div>
+                        </div>
+                      ) : items.length === 0 ? (
+                        <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
+                          <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ margin: '0 auto 10px', display: 'block' }}>
+                            <circle cx="12" cy="12" r="10" />
+                            <line x1="8" y1="12" x2="16" y2="12" />
+                          </svg>
+                          <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>No Returnable Materials Found</div>
+                          <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
+                            This customer currently has no outstanding materials with a positive balance available for return.
+                          </div>
+                        </div>
+                      ) : (
+                        <table className="quotation-items-table" style={{ width: '100%', minWidth: '810px', borderCollapse: 'collapse' }}>
+                          <thead>
+                            <tr>
+                              <th style={{ width: 44, textAlign: 'center' }}>#</th>
+                              <th style={{ minWidth: 200 }}>Material</th>
+                              <th style={{ width: 110, textAlign: 'center' }}>Taken Qty</th>
+                              <th style={{ width: 110, textAlign: 'center' }}>Return Qty</th>
+                              <th style={{ width: 110, textAlign: 'center' }}>Scrap Qty</th>
+                              <th style={{ width: 110, textAlign: 'center' }}>Excess Qty</th>
+                              <th style={{ minWidth: 160 }}>Remarks</th>
+                            </tr>
+                          </thead>
+                          <tbody>
+                            {items.map((it, idx) => {
+                              const hasTakenQty =
+                                it.taken_qty !== null &&
+                                it.taken_qty !== undefined &&
+                                String(it.taken_qty).trim() !== '';
+                              const hasExcessQty =
+                                it.excess_qty !== null &&
+                                it.excess_qty !== undefined &&
+                                String(it.excess_qty).trim() !== '';
+                              const takenQty = Number(it.taken_qty) || 0;
+                              const returnQtyNum = parseInt(it.return_qty, 10) || 0;
+                              const scrapQtyNum = parseInt(it.scrap_qty, 10) || 0;
+                              const excessQtyNum = hasExcessQty ? getItemExcessQty(it) : 0;
+                              const isReturnInvalid =
+                                it.return_qty !== null &&
+                                it.return_qty !== undefined &&
+                                String(it.return_qty).trim() !== '' &&
+                                (isNaN(parseInt(it.return_qty, 10)) || parseInt(it.return_qty, 10) < 0);
+                              const isScrapOver = scrapQtyNum > returnQtyNum || scrapQtyNum < 0;
+
+                              return (
+                                <tr key={it.material_id || idx}>
+                                  {/* S.No */}
+                                  <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                                    {idx + 1}
+                                  </td>
+
+                                  {/* Material */}
+                                  <td>
+                                    <div style={{ fontWeight: 600, color: '#1e293b' }}>
+                                      {it.material_name}
+                                    </div>
+                                  </td>
+
+                                  {/* Taken Qty (Read-Only Outstanding Balance) */}
+                                  <td>
+                                    <input
+                                      type="text"
+                                      readOnly
+                                      tabIndex={-1}
+                                      className="quotation-table-input"
+                                      style={{
+                                        textAlign: 'center',
+                                        fontWeight: 700,
+                                        backgroundColor: '#f1f5f9',
+                                        color: '#0369a1',
+                                        cursor: 'default',
+                                        border: '1px solid #cbd5e1',
+                                      }}
+                                      value={hasTakenQty ? takenQty : ''}
+                                      title="Current outstanding balance eligible for return"
+                                    />
+                                  </td>
+
+                                  {/* Return Qty */}
+                                  <td>
+                                    <input
+                                      type="number"
+                                      step="1"
+                                      min="0"
+                                      className={`quotation-table-input ${isReturnInvalid ? 'has-error' : ''}`}
+                                      style={{
+                                        textAlign: 'center',
+                                        fontWeight: 700,
+                                        color: returnQtyNum > 0 ? '#1d4ed8' : '#64748b',
+                                        backgroundColor: returnQtyNum > 0 ? '#eff6ff' : '#ffffff',
+                                        borderColor: isReturnInvalid ? '#ef4444' : undefined,
+                                      }}
+                                      placeholder=""
+                                      value={it.return_qty ?? ''}
+                                      onChange={(e) => {
+                                        const rawVal = e.target.value;
+                                        const nextRet = rawVal === '' ? null : rawVal;
+                                        setItems((prev) => {
+                                          const next = [...prev];
+                                          const cur = next[idx];
+                                          const newExcessVal = calcExcessQty(
+                                            nextRet ?? 0,
+                                            cur.taken_qty,
+                                            cur.scrap_qty ?? 0
+                                          );
+                                          next[idx] = {
+                                            ...cur,
+                                            return_qty: nextRet,
+                                            excess_qty: newExcessVal > 0 ? String(newExcessVal) : null,
+                                          };
+                                          return next;
+                                        });
+                                      }}
+                                    />
+                                  </td>
+
+                                  {/* Scrap Qty */}
+                                  <td>
+                                    <input
+                                      type="number"
+                                      step="1"
+                                      min="0"
+                                      max={returnQtyNum}
+                                      className={`quotation-table-input ${isScrapOver ? 'has-error' : ''}`}
+                                      style={{
+                                        textAlign: 'center',
+                                        fontWeight: 700,
+                                        color: scrapQtyNum > 0 ? '#dc2626' : '#64748b',
+                                        backgroundColor: scrapQtyNum > 0 ? '#fef2f2' : '#ffffff',
+                                        borderColor: isScrapOver ? '#ef4444' : undefined,
+                                      }}
+                                      placeholder=""
+                                      value={it.scrap_qty ?? ''}
+                                      onChange={(e) => {
+                                        const rawVal = e.target.value;
+                                        const nextScrap = rawVal === '' ? null : rawVal;
+                                        setItems((prev) => {
+                                          const next = [...prev];
+                                          const cur = next[idx];
+                                          const newExcessVal = calcExcessQty(
+                                            cur.return_qty ?? 0,
+                                            cur.taken_qty,
+                                            nextScrap ?? 0
+                                          );
+                                          next[idx] = {
+                                            ...cur,
+                                            scrap_qty: nextScrap,
+                                            excess_qty: newExcessVal > 0 ? String(newExcessVal) : null,
+                                          };
+                                          return next;
+                                        });
+                                      }}
+                                    />
+                                  </td>
+
+                                  {/* Excess Qty (Auto-calculated: Taken Qty - (Return Qty + Scrap Qty) when > 0) */}
+                                  <td>
+                                    <input
+                                      type="number"
+                                      readOnly
+                                      disabled
+                                      tabIndex={-1}
+                                      className="quotation-table-input"
+                                      style={{
+                                        textAlign: 'center',
+                                        fontWeight: 700,
+                                        backgroundColor: excessQtyNum > 0 ? '#fffbeb' : '#f1f5f9',
+                                        color: excessQtyNum > 0 ? '#d97706' : '#64748b',
+                                        cursor: 'not-allowed',
+                                        border: '1px solid #cbd5e1',
+                                      }}
+                                      value={excessQtyNum > 0 ? excessQtyNum : ''}
+                                      title="Auto-calculated: Taken Qty - (Return Qty + Scrap Qty) when greater than 0"
+                                    />
+                                  </td>
+
+                                  {/* Remarks */}
+                                  <td>
+                                    <input
+                                      type="text"
+                                      className="quotation-table-input"
+                                      placeholder="Optional note / damage description..."
+                                      value={it.remarks || ''}
+                                      onChange={(e) => {
+                                        const val = e.target.value;
+                                        setItems((prev) => {
+                                          const next = [...prev];
+                                          next[idx] = { ...next[idx], remarks: val };
+                                          return next;
+                                        });
+                                      }}
+                                    />
+                                  </td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                          {items.length > 0 && (
+                            <tfoot>
+                              <tr style={{ background: '#f8fafc', fontWeight: 700, borderTop: '2px solid #e2e8f0' }}>
+                                <td colSpan={2} style={{ textAlign: 'right', padding: '10px 14px', color: '#475569' }}>
+                                  Total:
+                                </td>
+                                <td style={{ textAlign: 'center', padding: '10px 8px', color: '#0369a1', fontFamily: 'monospace', fontSize: '0.92rem' }}>
+                                  {items.reduce((sum, it) => sum + (Number(it.taken_qty) || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center', padding: '10px 8px', color: '#1d4ed8', fontFamily: 'monospace', fontSize: '0.95rem' }}>
+                                  {items.reduce((sum, it) => sum + (parseInt(it.return_qty, 10) || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center', padding: '10px 8px', color: '#dc2626', fontFamily: 'monospace', fontSize: '0.95rem' }}>
+                                  {items.reduce((sum, it) => sum + (parseInt(it.scrap_qty, 10) || 0), 0)}
+                                </td>
+                                <td style={{ textAlign: 'center', padding: '10px 8px', color: '#d97706', fontFamily: 'monospace', fontSize: '0.95rem' }}>
+                                  {items.reduce((sum, it) => sum + getItemExcessQty(it), 0)}
+                                </td>
+                                <td></td>
+                              </tr>
+                            </tfoot>
                           )}
-                          {sitesLoading && (
-                              <span style={{ fontSize: '0.74rem', color: '#0284c7', marginLeft: 8, fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 4 }}>
-                                <span className="spinner spinner-primary" style={{ width: 11, height: 11, borderWidth: 1.5 }} />
-                                Loading sites...
-                              </span>
-                            )}
-                          </label>
+                        </table>
+                      )}
+                    </div>
+                  </div>
+                ) : (
+                  /* Challan Material Items Section */
+                  <div className="quotation-items-container" style={{ marginBottom: 18, flexShrink: 0 }}>
+                    <div className="quotation-items-header">
+                      <div className="quotation-items-title">
+                        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <polygon points="12 2 2 7 12 12 22 7 12 2" />
+                          <polyline points="2 17 12 22 22 17" />
+                          <polyline points="2 12 12 17 22 12" />
+                        </svg>
+                        <span>Challan Material Items ({items.length})</span>
+                      </div>
 
-                          <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
-                            <input
-                              id="challan-site-address-input"
-                              type="text"
-                              role="combobox"
-                              aria-autocomplete="list"
-                              aria-expanded={siteComboboxOpen}
-                              aria-haspopup="listbox"
-                              autoComplete="off"
-                              className={`um-form-input no-icon ${formErrors.site_address ? 'has-error' : ''}`}
-                              style={{
-                                paddingRight: form.site_address ? '60px' : '36px',
-                              }}
-                              title={form.site_address || ''}
-                              placeholder={
-                                !form.customer_name
-                                  ? "Select customer name first..."
-                                  : sitesLoading
-                                  ? "Loading sites..."
-                                  : sitesList.length === 0
-                                  ? "No sites available for this customer"
-                                  : "Search or select site address..."
-                              }
-                              value={form.site_address}
-                              onChange={handleSiteAddressChange}
-                              onFocus={() => {
-                                setSiteComboboxOpen(true);
-                                setSiteHighlightedIndex(-1);
-                              }}
-                              onBlur={handleSiteAddressBlur}
-                              onKeyDown={handleSiteAddressKeyDown}
-                            />
+                      <button
+                        type="button"
+                        className="btn-add-item-row"
+                        onClick={handleAddItemRow}
+                        id="challan-add-item-row-btn"
+                      >
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                          <line x1="12" y1="5" x2="12" y2="19" />
+                          <line x1="5" y1="12" x2="19" y2="12" />
+                        </svg>
+                        <span>Add Item</span>
+                      </button>
+                    </div>
 
-                            <div style={{ position: 'absolute', right: '8px', display: 'flex', alignItems: 'center', gap: '2px' }}>
-                              {form.site_address && (
+                    <div className="quotation-items-table-wrap" style={{ minHeight: '140px', overflowX: 'auto', overflowY: 'auto', maxHeight: '420px', width: '100%' }}>
+                      <table className="quotation-items-table" style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse' }}>
+                        <thead>
+                          <tr>
+                            <th style={{ width: 44, textAlign: 'center' }}>#</th>
+                            <th style={{ minWidth: 220 }}>Material Name *</th>
+                            <th style={{ width: 110, textAlign: 'center' }}>Qty *</th>
+                            <th style={{ minWidth: 180 }}>Remarks</th>
+                            <th style={{ width: 48, textAlign: 'center' }}>Action</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {(Array.isArray(items) && items.length > 0 ? items : [createEmptyItem(form.date_and_time)]).map((it, idx) => (
+                            <tr key={it.id || idx}>
+                              {/* Row Index */}
+                              <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
+                                {idx + 1}
+                              </td>
+
+                              {/* Material Combobox */}
+                              <td>
+                                <TableMaterialCombobox
+                                  value={it.material_id || ''}
+                                  materialName={it.material_name}
+                                  materials={sortedMaterials}
+                                  materialsLoading={materialsLoading}
+                                  onChange={(newId) => handleItemChange(idx, 'material_id', newId)}
+                                  placeholder="Search material..."
+                                />
+                                {sortedMaterials.length === 0 && !materialsLoading && (
+                                  <span style={{ fontSize: '0.72rem', color: '#e11d48', display: 'block', marginTop: 2 }}>
+                                    No materials found. Add materials first in Materials page.
+                                  </span>
+                                )}
+                              </td>
+
+                              {/* Quantity */}
+                              <td>
+                                <input
+                                  type="number"
+                                  step="1"
+                                  min="1"
+                                  className="quotation-table-input"
+                                  style={{ textAlign: 'center', fontWeight: 600 }}
+                                  placeholder="Qty"
+                                  value={it.qty ?? ''}
+                                  onChange={(e) => handleItemChange(idx, 'qty', e.target.value)}
+                                  required
+                                />
+                              </td>
+
+                              {/* Remarks */}
+                              <td>
+                                <AutoResizeTextarea
+                                  placeholder="Optional note..."
+                                  value={it.remarks || ''}
+                                  onChange={(e) => handleItemChange(idx, 'remarks', e.target.value)}
+                                />
+                              </td>
+
+                              {/* Remove Row Button */}
+                              <td style={{ textAlign: 'center' }}>
                                 <button
                                   type="button"
-                                  className="combobox-clear-btn"
-                                  title="Clear site address"
-                                  aria-label="Clear site address"
-                                  onMouseDown={(e) => {
-                                    e.preventDefault();
-                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
-                                    setSiteComboboxOpen(true);
-                                    setSiteHighlightedIndex(-1);
-                                    if (form.challan_type === 'Return') {
-                                      fetchReturnableMaterials(
-                                        { partyId: form.party_id, customerName: form.customer_name },
-                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
-                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
-                                      );
-                                    }
-                                  }}
-                                  onClick={(e) => {
-                                    e.preventDefault();
-                                    setForm((prev) => ({ ...prev, site_address: '', site_id: null }));
-                                    setSiteComboboxOpen(true);
-                                    setSiteHighlightedIndex(-1);
-                                    if (form.challan_type === 'Return') {
-                                      fetchReturnableMaterials(
-                                        { partyId: form.party_id, customerName: form.customer_name },
-                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.id : null,
-                                        isEditOpen && activeChallan?.challan_type === 'Return' ? activeChallan.items : null
-                                      );
-                                    }
-                                  }}
-                                  style={{
-                                    background: 'transparent',
-                                    border: 'none',
-                                    cursor: 'pointer',
-                                    padding: '4px',
-                                    color: '#94a3b8',
-                                    display: 'flex',
-                                    alignItems: 'center',
-                                    borderRadius: '4px',
-                                  }}
+                                  className="btn-remove-row"
+                                  onClick={() => handleRemoveItemRow(idx)}
+                                  title={items.length > 1 ? "Remove this material item" : "Clear this item"}
                                 >
-                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
+                                  <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
                                     <line x1="18" y1="6" x2="6" y2="18" />
                                     <line x1="6" y1="6" x2="18" y2="18" />
                                   </svg>
                                 </button>
-                              )}
-
-                              <button
-                                type="button"
-                                className="combobox-toggle-btn"
-                                title={siteComboboxOpen ? "Close list" : "Open site list"}
-                                aria-label={siteComboboxOpen ? "Close list" : "Open site list"}
-                                tabIndex={-1}
-                                onMouseDown={(e) => {
-                                  e.preventDefault();
-                                  setSiteComboboxOpen((prev) => !prev);
-                                }}
-                                style={{
-                                  background: 'transparent',
-                                  border: 'none',
-                                  cursor: 'pointer',
-                                  padding: '4px',
-                                  color: '#64748b',
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  borderRadius: '4px',
-                                }}
-                              >
-                                <svg
-                                  width="16"
-                                  height="16"
-                                  viewBox="0 0 24 24"
-                                  fill="none"
-                                  stroke="currentColor"
-                                  strokeWidth="2"
-                                  strokeLinecap="round"
-                                  strokeLinejoin="round"
-                                  style={{
-                                    transform: siteComboboxOpen ? 'rotate(180deg)' : 'rotate(0deg)',
-                                    transition: 'transform 0.15s ease',
-                                  }}
-                                >
-                                  <polyline points="6 9 12 15 18 9" />
-                                </svg>
-                              </button>
-                            </div>
-                          </div>
-
-                          {/* Dropdown Options List */}
-                          {siteComboboxOpen && (
-                            <div
-                              className="combobox-dropdown-menu"
-                              role="listbox"
-                              style={{
-                                position: 'absolute',
-                                top: 'calc(100% + 4px)',
-                                left: 0,
-                                right: 0,
-                                background: '#ffffff',
-                                borderRadius: '8px',
-                                border: '1.5px solid #cbd5e1',
-                                boxShadow: '0 10px 25px -5px rgba(0, 0, 0, 0.12), 0 8px 10px -6px rgba(0, 0, 0, 0.08)',
-                                zIndex: 1050,
-                                maxHeight: '220px',
-                                overflowY: 'auto',
-                                padding: '4px 0',
-                              }}
-                            >
-                              {filteredSiteAddresses.length > 0 ? (
-                                filteredSiteAddresses.map((siteItem, idx) => {
-                                  const isSelected = form.site_address?.trim() === siteItem.formattedAddress;
-                                  const isHighlighted = idx === siteHighlightedIndex;
-
-                                  return (
-                                    <div
-                                      key={siteItem.id || idx}
-                                      role="option"
-                                      aria-selected={isSelected}
-                                      onMouseDown={(e) => {
-                                        e.preventDefault();
-                                        handleSelectSiteAddress(siteItem);
-                                      }}
-                                      onMouseEnter={() => setSiteHighlightedIndex(idx)}
-                                      style={{
-                                        padding: '8px 14px',
-                                        fontSize: '0.86rem',
-                                        color: isSelected ? '#1d4ed8' : '#1e293b',
-                                        fontWeight: isSelected ? 600 : 400,
-                                        background: isHighlighted ? '#f1f5f9' : isSelected ? '#eff6ff' : 'transparent',
-                                        cursor: 'pointer',
-                                        display: 'flex',
-                                        alignItems: 'center',
-                                        justifyContent: 'space-between',
-                                        gap: 8,
-                                        transition: 'background 0.1s ease',
-                                        lineHeight: 1.35,
-                                      }}
-                                    >
-                                      <span style={{ wordBreak: 'break-word' }}>{siteItem.formattedAddress}</span>
-                                      {isSelected && (
-                                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="#2563eb" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" style={{ flexShrink: 0 }}>
-                                          <polyline points="20 6 9 17 4 12" />
-                                        </svg>
-                                      )}
-                                    </div>
-                                  );
-                                })
-                              ) : (
-                                <div style={{ padding: '12px 14px', textAlign: 'center', color: '#64748b', fontSize: '0.84rem' }}>
-                                  {!form.customer_name ? (
-                                    <span>Please select a Customer Name first to view sites.</span>
-                                  ) : sitesLoading ? (
-                                    <span>Loading site addresses...</span>
-                                  ) : sitesList.length === 0 ? (
-                                    <span>No sites registered for this customer. You can add sites in the Sites page.</span>
-                                  ) : (
-                                    <span>No matching site address found.</span>
-                                  )}
-                                </div>
-                              )}
-                            </div>
-                          )}
-
-                          {formErrors.site_address && (
-                            <span className="um-input-error">{formErrors.site_address}</span>
-                          )}
-                        </div>
-
-                      {/* Vehicle Number */}
-                      <div className="um-form-group">
-                        <label className="um-form-label" htmlFor="challan-vehicle-no-input">
-                          Vehicle Number
-                          <span className="optional-badge">Optional</span>
-                        </label>
-                        <input
-                          id="challan-vehicle-no-input"
-                          type="text"
-                          className="um-form-input no-icon"
-                          placeholder=""
-                          value={form.vehicle_no}
-                          onChange={(e) => setForm({ ...form, vehicle_no: e.target.value })}
-                          maxLength={30}
-                        />
-                      </div>
-
-                      {/* Challan Number */}
-                      <div className="um-form-group">
-                        <label className="um-form-label" htmlFor="challan-number-input">
-                          Challan Number
-                          <span className="optional-badge">Optional</span>
-                        </label>
-                        <input
-                          id="challan-number-input"
-                          type="number"
-                          step="1"
-                          min="0"
-                          className={`um-form-input no-icon ${formErrors.challan_number ? 'has-error' : ''}`}
-                          placeholder="Enter challan number..."
-                          value={form.challan_number}
-                          onKeyDown={(e) => {
-                            if (['.', 'e', 'E', '+', '-'].includes(e.key)) {
-                              e.preventDefault();
-                            }
-                          }}
-                          onChange={(e) => {
-                            const digitsOnly = e.target.value.replace(/[^0-9]/g, '');
-                            setForm((prev) => ({ ...prev, challan_number: digitsOnly }));
-                            if (formErrors.challan_number) {
-                              setFormErrors((prev) => ({ ...prev, challan_number: null }));
-                            }
-                          }}
-                        />
-                        {formErrors.challan_number && (
-                          <span className="um-input-error">{formErrors.challan_number}</span>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Material Items Section: Return Mode vs Taken Mode */}
-                    {form.challan_type === 'Return' ? (
-                      <div className="quotation-items-container" style={{ marginBottom: 18, flexShrink: 0 }}>
-                        <div className="quotation-items-header">
-                          <div className="quotation-items-title">
-                            <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                              <polyline points="9 14 4 9 9 4" />
-                              <path d="M20 20v-7a4 4 0 0 0-4-4H4" />
-                            </svg>
-                            <span>Return Material Items {items.length > 0 ? `(${items.length})` : ''}</span>
-                          </div>
-
-                          {returnableMaterialsLoading && (
-                            <span style={{ fontSize: '0.78rem', color: '#0284c7', fontWeight: 500, display: 'inline-flex', alignItems: 'center', gap: 5 }}>
-                              <div className="spinner spinner-primary" style={{ width: 12, height: 12, borderWidth: 1.5 }} />
-                              Retrieving previous challans & calculating balance...
-                            </span>
-                          )}
-                        </div>
-
-                        {formErrors.items && (
-                          <div style={{ padding: '8px 14px', background: '#fef2f2', borderBottom: '1px solid #fecaca', color: '#b91c1c', fontSize: '0.82rem', fontWeight: 500 }}>
-                            {formErrors.items}
-                          </div>
-                        )}
-
-                        <div className="quotation-items-table-wrap" style={{ minHeight: '140px', overflowX: 'auto', overflowY: 'auto', maxHeight: '420px', width: '100%' }}>
-                          {!form.customer_name?.trim() ? (
-                            <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
-                              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ margin: '0 auto 10px', display: 'block' }}>
-                                <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2" />
-                                <circle cx="12" cy="7" r="4" />
-                              </svg>
-                              <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>Select a Customer Name to Load Returnable Materials</div>
-                              <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                                Historical Taken and Return challans for the selected customer will be retrieved automatically to compute outstanding balances.
-                              </div>
-                            </div>
-                          ) : returnableMaterialsLoading ? (
-                            <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
-                              <div className="spinner spinner-primary" style={{ margin: '0 auto 10px', width: 24, height: 24 }} />
-                              <div style={{ fontWeight: 600, color: '#334155' }}>Retrieving historical challans...</div>
-                              <div style={{ fontSize: '0.8rem', color: '#64748b', marginTop: 4 }}>Calculating material balances (Total Taken - Total Returned).</div>
-                            </div>
-                          ) : items.length === 0 ? (
-                            <div style={{ padding: '36px 16px', textAlign: 'center', color: '#64748b', fontSize: '0.88rem' }}>
-                              <svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="#94a3b8" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" style={{ margin: '0 auto 10px', display: 'block' }}>
-                                <circle cx="12" cy="12" r="10" />
-                                <line x1="8" y1="12" x2="16" y2="12" />
-                              </svg>
-                              <div style={{ fontWeight: 600, color: '#334155', marginBottom: 4 }}>No Returnable Materials Found</div>
-                              <div style={{ fontSize: '0.8rem', color: '#64748b' }}>
-                                This customer currently has no outstanding materials with a positive balance available for return.
-                              </div>
-                            </div>
-                          ) : (
-                            <table className="quotation-items-table" style={{ width: '100%', minWidth: '810px', borderCollapse: 'collapse' }}>
-                              <thead>
-                                <tr>
-                                  <th style={{ width: 44, textAlign: 'center' }}>#</th>
-                                  <th style={{ minWidth: 200 }}>Material</th>
-                                  <th style={{ width: 110, textAlign: 'center' }}>Taken Qty</th>
-                                  <th style={{ width: 110, textAlign: 'center' }}>Return Qty</th>
-                                  <th style={{ width: 110, textAlign: 'center' }}>Scrap Qty</th>
-                                  <th style={{ width: 110, textAlign: 'center' }}>Excess Qty</th>
-                                  <th style={{ minWidth: 160 }}>Remarks</th>
-                                </tr>
-                              </thead>
-                              <tbody>
-                                {items.map((it, idx) => {
-                                  const hasTakenQty =
-                                    it.taken_qty !== null &&
-                                    it.taken_qty !== undefined &&
-                                    String(it.taken_qty).trim() !== '';
-                                  const hasExcessQty =
-                                    it.excess_qty !== null &&
-                                    it.excess_qty !== undefined &&
-                                    String(it.excess_qty).trim() !== '';
-                                  const takenQty = Number(it.taken_qty) || 0;
-                                  const returnQtyNum = parseInt(it.return_qty, 10) || 0;
-                                  const scrapQtyNum = parseInt(it.scrap_qty, 10) || 0;
-                                  const excessQtyNum = hasExcessQty ? getItemExcessQty(it) : 0;
-                                  const isReturnInvalid =
-                                    it.return_qty !== null &&
-                                    it.return_qty !== undefined &&
-                                    String(it.return_qty).trim() !== '' &&
-                                    (isNaN(parseInt(it.return_qty, 10)) || parseInt(it.return_qty, 10) < 0);
-                                  const isScrapOver = scrapQtyNum > returnQtyNum || scrapQtyNum < 0;
-
-                                  return (
-                                    <tr key={it.material_id || idx}>
-                                      {/* S.No */}
-                                      <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
-                                        {idx + 1}
-                                      </td>
-
-                                      {/* Material */}
-                                      <td>
-                                        <div style={{ fontWeight: 600, color: '#1e293b' }}>
-                                          {it.material_name}
-                                        </div>
-                                      </td>
-
-                                      {/* Taken Qty (Read-Only Outstanding Balance) */}
-                                      <td>
-                                        <input
-                                          type="text"
-                                          readOnly
-                                          tabIndex={-1}
-                                          className="quotation-table-input"
-                                          style={{
-                                            textAlign: 'center',
-                                            fontWeight: 700,
-                                            backgroundColor: '#f1f5f9',
-                                            color: '#0369a1',
-                                            cursor: 'default',
-                                            border: '1px solid #cbd5e1',
-                                          }}
-                                          value={hasTakenQty ? takenQty : ''}
-                                          title="Current outstanding balance eligible for return"
-                                        />
-                                      </td>
-
-                                      {/* Return Qty */}
-                                      <td>
-                                        <input
-                                          type="number"
-                                          step="1"
-                                          min="0"
-                                          className={`quotation-table-input ${isReturnInvalid ? 'has-error' : ''}`}
-                                          style={{
-                                            textAlign: 'center',
-                                            fontWeight: 700,
-                                            color: returnQtyNum > 0 ? '#1d4ed8' : '#64748b',
-                                            backgroundColor: returnQtyNum > 0 ? '#eff6ff' : '#ffffff',
-                                            borderColor: isReturnInvalid ? '#ef4444' : undefined,
-                                          }}
-                                          placeholder=""
-                                          value={it.return_qty ?? ''}
-                                          onChange={(e) => {
-                                            const rawVal = e.target.value;
-                                            const nextRet = rawVal === '' ? null : rawVal;
-                                            setItems((prev) => {
-                                              const next = [...prev];
-                                              const cur = next[idx];
-                                              const newExcess =
-                                                nextRet === null
-                                                  ? null
-                                                  : String(calcExcessQty(nextRet, cur.taken_qty));
-                                              next[idx] = {
-                                                ...cur,
-                                                return_qty: nextRet,
-                                                excess_qty: newExcess,
-                                              };
-                                              return next;
-                                            });
-                                          }}
-                                        />
-                                      </td>
-
-                                      {/* Scrap Qty */}
-                                      <td>
-                                        <input
-                                          type="number"
-                                          step="1"
-                                          min="0"
-                                          max={returnQtyNum}
-                                          className={`quotation-table-input ${isScrapOver ? 'has-error' : ''}`}
-                                          style={{
-                                            textAlign: 'center',
-                                            fontWeight: 700,
-                                            color: scrapQtyNum > 0 ? '#dc2626' : '#64748b',
-                                            backgroundColor: scrapQtyNum > 0 ? '#fef2f2' : '#ffffff',
-                                            borderColor: isScrapOver ? '#ef4444' : undefined,
-                                          }}
-                                          placeholder=""
-                                          value={it.scrap_qty ?? ''}
-                                          onChange={(e) => {
-                                            const rawVal = e.target.value;
-                                            const nextScrap = rawVal === '' ? null : rawVal;
-                                            setItems((prev) => {
-                                              const next = [...prev];
-                                              next[idx] = { ...next[idx], scrap_qty: nextScrap };
-                                              return next;
-                                            });
-                                          }}
-                                        />
-                                      </td>
-
-                                      {/* Excess Qty (Auto-calculated: Return Qty - Taken Qty when Return Qty > Taken Qty, else 0) */}
-                                      <td>
-                                        <input
-                                          type="number"
-                                          readOnly
-                                          disabled
-                                          tabIndex={-1}
-                                          className="quotation-table-input"
-                                          style={{
-                                            textAlign: 'center',
-                                            fontWeight: 700,
-                                            backgroundColor: excessQtyNum > 0 ? '#fffbeb' : '#f1f5f9',
-                                            color: excessQtyNum > 0 ? '#d97706' : '#64748b',
-                                            cursor: 'not-allowed',
-                                            border: '1px solid #cbd5e1',
-                                          }}
-                                          value={hasExcessQty ? excessQtyNum : ''}
-                                          title="Auto-calculated: Return Qty - Taken Qty (when Return Qty exceeds Taken Qty)"
-                                        />
-                                      </td>
-
-                                      {/* Remarks */}
-                                      <td>
-                                        <input
-                                          type="text"
-                                          className="quotation-table-input"
-                                          placeholder="Optional note / damage description..."
-                                          value={it.remarks || ''}
-                                          onChange={(e) => {
-                                            const val = e.target.value;
-                                            setItems((prev) => {
-                                              const next = [...prev];
-                                              next[idx] = { ...next[idx], remarks: val };
-                                              return next;
-                                            });
-                                          }}
-                                        />
-                                      </td>
-                                    </tr>
-                                  );
-                                })}
-                              </tbody>
-                              {items.length > 0 && (
-                                <tfoot>
-                                  <tr style={{ background: '#f8fafc', fontWeight: 700, borderTop: '2px solid #e2e8f0' }}>
-                                    <td colSpan={2} style={{ textAlign: 'right', padding: '10px 14px', color: '#475569' }}>
-                                      Total:
-                                    </td>
-                                    <td style={{ textAlign: 'center', padding: '10px 8px', color: '#0369a1', fontFamily: 'monospace', fontSize: '0.92rem' }}>
-                                      {items.reduce((sum, it) => sum + (Number(it.taken_qty) || 0), 0)}
-                                    </td>
-                                    <td style={{ textAlign: 'center', padding: '10px 8px', color: '#1d4ed8', fontFamily: 'monospace', fontSize: '0.95rem' }}>
-                                      {items.reduce((sum, it) => sum + (parseInt(it.return_qty, 10) || 0), 0)}
-                                    </td>
-                                    <td style={{ textAlign: 'center', padding: '10px 8px', color: '#dc2626', fontFamily: 'monospace', fontSize: '0.95rem' }}>
-                                      {items.reduce((sum, it) => sum + (parseInt(it.scrap_qty, 10) || 0), 0)}
-                                    </td>
-                                    <td style={{ textAlign: 'center', padding: '10px 8px', color: '#d97706', fontFamily: 'monospace', fontSize: '0.95rem' }}>
-                                      {items.reduce((sum, it) => sum + getItemExcessQty(it), 0)}
-                                    </td>
-                                    <td></td>
-                                  </tr>
-                                </tfoot>
-                              )}
-                            </table>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      /* Challan Material Items Section */
-                      <div className="quotation-items-container" style={{ marginBottom: 18, flexShrink: 0 }}>
-                      <div className="quotation-items-header">
-                        <div className="quotation-items-title">
-                          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <polygon points="12 2 2 7 12 12 22 7 12 2" />
-                            <polyline points="2 17 12 22 22 17" />
-                            <polyline points="2 12 12 17 22 12" />
-                          </svg>
-                          <span>Challan Material Items ({items.length})</span>
-                        </div>
-
-                        <button
-                          type="button"
-                          className="btn-add-item-row"
-                          onClick={handleAddItemRow}
-                          id="challan-add-item-row-btn"
-                        >
-                          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                            <line x1="12" y1="5" x2="12" y2="19" />
-                            <line x1="5" y1="12" x2="19" y2="12" />
-                          </svg>
-                          <span>Add Item</span>
-                        </button>
-                      </div>
-
-                      <div className="quotation-items-table-wrap" style={{ minHeight: '140px', overflowX: 'auto', overflowY: 'auto', maxHeight: '420px', width: '100%' }}>
-                        <table className="quotation-items-table" style={{ width: '100%', minWidth: '680px', borderCollapse: 'collapse' }}>
-                          <thead>
-                            <tr>
-                              <th style={{ width: 44, textAlign: 'center' }}>#</th>
-                              <th style={{ minWidth: 220 }}>Material Name *</th>
-                              <th style={{ width: 110, textAlign: 'center' }}>Qty *</th>
-                              <th style={{ minWidth: 180 }}>Remarks</th>
-                              <th style={{ width: 48, textAlign: 'center' }}>Action</th>
+                              </td>
                             </tr>
-                          </thead>
-                          <tbody>
-                            {(Array.isArray(items) && items.length > 0 ? items : [createEmptyItem(form.date_and_time)]).map((it, idx) => (
-                              <tr key={it.id || idx}>
-                                {/* Row Index */}
-                                <td style={{ textAlign: 'center', color: '#64748b', fontWeight: 600 }}>
-                                  {idx + 1}
-                                </td>
-
-                                {/* Material Combobox */}
-                                <td>
-                                  <TableMaterialCombobox
-                                    value={it.material_id || ''}
-                                    materialName={it.material_name}
-                                    materials={sortedMaterials}
-                                    materialsLoading={materialsLoading}
-                                    onChange={(newId) => handleItemChange(idx, 'material_id', newId)}
-                                    placeholder="Search material..."
-                                  />
-                                  {sortedMaterials.length === 0 && !materialsLoading && (
-                                    <span style={{ fontSize: '0.72rem', color: '#e11d48', display: 'block', marginTop: 2 }}>
-                                      No materials found. Add materials first in Materials page.
-                                    </span>
-                                  )}
-                                </td>
-
-                                {/* Quantity */}
-                                <td>
-                                  <input
-                                    type="number"
-                                    step="1"
-                                    min="1"
-                                    className="quotation-table-input"
-                                    style={{ textAlign: 'center', fontWeight: 600 }}
-                                    placeholder="Qty"
-                                    value={it.qty ?? ''}
-                                    onChange={(e) => handleItemChange(idx, 'qty', e.target.value)}
-                                    required
-                                  />
-                                </td>
-
-                                {/* Remarks */}
-                                <td>
-                                  <AutoResizeTextarea
-                                    placeholder="Optional note..."
-                                    value={it.remarks || ''}
-                                    onChange={(e) => handleItemChange(idx, 'remarks', e.target.value)}
-                                  />
-                                </td>
-
-                                {/* Remove Row Button */}
-                                <td style={{ textAlign: 'center' }}>
-                                  <button
-                                    type="button"
-                                    className="btn-remove-row"
-                                    onClick={() => handleRemoveItemRow(idx)}
-                                    title={items.length > 1 ? "Remove this material item" : "Clear this item"}
-                                  >
-                                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                                      <line x1="18" y1="6" x2="6" y2="18" />
-                                      <line x1="6" y1="6" x2="18" y2="18" />
-                                    </svg>
-                                  </button>
-                                </td>
-                              </tr>
-                            ))}
-                          </tbody>
-                        </table>
-                      </div>
+                          ))}
+                        </tbody>
+                      </table>
                     </div>
-                  )}
+                  </div>
+                )}
 
-                    {/* Additional Services & Payment Fields */}
-                    <div style={{ marginTop: 8, marginBottom: 14 }}>
-                      <div className="um-form-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
-                        {/* Labour Checkbox */}
-                        <div className="um-form-group">
-                          <label className="um-form-label" style={{ marginBottom: 6 }}>Labour</label>
-                          <label style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            minHeight: 42,
-                            padding: '8px 14px',
-                            background: '#f8fafc',
-                            borderRadius: 8,
-                            border: '1px solid #e2e8f0',
-                            cursor: 'pointer',
-                            userSelect: 'none',
-                          }}>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(form.labour)}
-                              onChange={(e) => setForm({ ...form, labour: e.target.checked })}
-                              style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#2563eb' }}
-                            />
-                            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#1e293b' }}>
-                              Labour
-                            </span>
-                          </label>
-                        </div>
+                {/* Additional Services & Payment Fields */}
+                <div style={{ marginTop: 8, marginBottom: 14 }}>
+                  <div className="um-form-grid-2" style={{ gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: 14 }}>
+                    {/* Labour Checkbox */}
+                    <div className="um-form-group">
+                      <label className="um-form-label" style={{ marginBottom: 6 }}>Labour</label>
+                      <label style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        minHeight: 42,
+                        padding: '8px 14px',
+                        background: '#f8fafc',
+                        borderRadius: 8,
+                        border: '1px solid #e2e8f0',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                      }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.labour)}
+                          onChange={(e) => setForm({ ...form, labour: e.target.checked })}
+                          style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#2563eb' }}
+                        />
+                        <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#1e293b' }}>
+                          Labour
+                        </span>
+                      </label>
+                    </div>
 
-                        {/* Oil Cleaning Checkbox */}
-                        <div className="um-form-group">
-                          <label className="um-form-label" style={{ marginBottom: 6 }}>Oil Cleaning</label>
-                          <label style={{
-                            display: 'flex',
-                            alignItems: 'center',
-                            gap: 10,
-                            minHeight: 42,
-                            padding: '8px 14px',
-                            background: '#f8fafc',
-                            borderRadius: 8,
-                            border: '1px solid #e2e8f0',
-                            cursor: 'pointer',
-                            userSelect: 'none',
-                          }}>
-                            <input
-                              type="checkbox"
-                              checked={Boolean(form.oil_cleaning)}
-                              onChange={(e) => setForm({ ...form, oil_cleaning: e.target.checked })}
-                              style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#2563eb' }}
-                            />
-                            <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#1e293b' }}>
-                              Oil Cleaning
-                            </span>
-                          </label>
-                        </div>
+                    {/* Oil Cleaning Checkbox */}
+                    <div className="um-form-group">
+                      <label className="um-form-label" style={{ marginBottom: 6 }}>Oil Cleaning</label>
+                      <label style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 10,
+                        minHeight: 42,
+                        padding: '8px 14px',
+                        background: '#f8fafc',
+                        borderRadius: 8,
+                        border: '1px solid #e2e8f0',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                      }}>
+                        <input
+                          type="checkbox"
+                          checked={Boolean(form.oil_cleaning)}
+                          onChange={(e) => setForm({ ...form, oil_cleaning: e.target.checked })}
+                          style={{ width: 18, height: 18, cursor: 'pointer', accentColor: '#2563eb' }}
+                        />
+                        <span style={{ fontSize: '0.88rem', fontWeight: 600, color: '#1e293b' }}>
+                          Oil Cleaning
+                        </span>
+                      </label>
+                    </div>
 
-                        {/* Advance Payment (₹) - Only for Taken mode */}
-                        {form.challan_type !== 'Return' && (
-                          <div className="um-form-group">
-                            <label className="um-form-label">
-                              Advance Payment (₹)
-                              <span className="optional-badge">
-                                {parseFloat(form.advance_payment) > 0 ? 'Creates Payment Record' : 'Optional'}
-                              </span>
-                            </label>
-                            <input
-                              type="text"
-                              inputMode="decimal"
-                              className={`um-form-input no-icon ${formErrors.advance_payment ? 'has-error' : ''}`}
-                              placeholder="0.00"
-                              value={form.advance_payment || ''}
-                              onChange={(e) => {
-                                setForm({ ...form, advance_payment: sanitizeDecimal(e.target.value) });
-                                if (formErrors.advance_payment) {
-                                  setFormErrors((prev) => ({ ...prev, advance_payment: undefined }));
-                                }
-                              }}
-                            />
-                            {formErrors.advance_payment && (
-                              <span className="um-input-error">{formErrors.advance_payment}</span>
-                            )}
-                            {parseFloat(form.advance_payment) > 0 && (
-                              <span style={{ fontSize: '0.74rem', color: '#059669', display: 'block', marginTop: 4 }}>
-                                ✓ A &apos;Received&apos; payment entry will be created/updated automatically.
-                              </span>
-                            )}
-                          </div>
+                    {/* Advance Payment (₹) - Only for Taken mode */}
+                    {form.challan_type !== 'Return' && (
+                      <div className="um-form-group">
+                        <label className="um-form-label">
+                          Advance Payment (₹)
+                          <span className="optional-badge">
+                            {parseFloat(form.advance_payment) > 0 ? 'Creates Payment Record' : 'Optional'}
+                          </span>
+                        </label>
+                        <input
+                          type="text"
+                          inputMode="decimal"
+                          className={`um-form-input no-icon ${formErrors.advance_payment ? 'has-error' : ''}`}
+                          placeholder="0.00"
+                          value={form.advance_payment || ''}
+                          onChange={(e) => {
+                            setForm({ ...form, advance_payment: sanitizeDecimal(e.target.value) });
+                            if (formErrors.advance_payment) {
+                              setFormErrors((prev) => ({ ...prev, advance_payment: undefined }));
+                            }
+                          }}
+                        />
+                        {formErrors.advance_payment && (
+                          <span className="um-input-error">{formErrors.advance_payment}</span>
+                        )}
+                        {parseFloat(form.advance_payment) > 0 && (
+                          <span style={{ fontSize: '0.74rem', color: '#059669', display: 'block', marginTop: 4 }}>
+                            ✓ A &apos;Received&apos; payment entry will be created/updated automatically.
+                          </span>
                         )}
                       </div>
-                    </div>
+                    )}
+                  </div>
+                </div>
               </div>
 
               {/* Modal Footer */}
@@ -4306,9 +4156,11 @@ export default function ChallanPageView() {
                   {/* Summary Grid */}
                   <div className="challan-view-grid">
                     <div className="challan-view-item">
-                      <span className="challan-view-label">Challan No</span>
-                      <span className="challan-view-val" style={{ color: '#0369a1' }}>
-                        {activeChallan.id}
+                      <span className="challan-view-label">Challan Number</span>
+                      <span className="challan-view-val">
+                        {activeChallan.challan_number !== null && activeChallan.challan_number !== undefined
+                          ? activeChallan.challan_number
+                          : '—'}
                       </span>
                     </div>
 
@@ -4363,11 +4215,9 @@ export default function ChallanPageView() {
                     </div>
 
                     <div className="challan-view-item">
-                      <span className="challan-view-label">Challan Number</span>
+                      <span className="challan-view-label">Driver Name</span>
                       <span className="challan-view-val">
-                        {activeChallan.challan_number !== null && activeChallan.challan_number !== undefined
-                          ? activeChallan.challan_number
-                          : '—'}
+                        {activeChallan.driver_name || '—'}
                       </span>
                     </div>
 
