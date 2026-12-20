@@ -147,7 +147,7 @@ export async function POST(request) {
       };
 
       const token = await signSessionToken(sessionPayload);
-      const cookieOptions = getSessionCookieOptions({ request });
+      const cookieOptions = getSessionCookieOptions();
 
       const response = NextResponse.json(
         {
@@ -230,7 +230,7 @@ export async function POST(request) {
     };
 
     const token = await signSessionToken(sessionPayload);
-    const cookieOptions = getSessionCookieOptions({ request });
+    const cookieOptions = getSessionCookieOptions();
 
     const response = NextResponse.json(
       {
